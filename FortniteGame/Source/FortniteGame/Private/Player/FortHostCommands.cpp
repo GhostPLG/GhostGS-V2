@@ -49,37 +49,18 @@ static TArray<AFortPlayerController*> PlayersInMatch()
 // player state), possessed, and put in the match like a joining player would be.
 // ---------------------------------------------------------------------------------------
 
-static int32_t SpawnBotCount(const std::wstring& Line, size_t NameAt, size_t NameLength)
+static int32_t CountFromText(const wchar_t* Text)
 {
     int32_t Count = 1;
-    std::wstring Rest = Line.substr(NameAt + NameLength);
-    const size_t First = Rest.find_first_not_of(L" \t");
-    if (First == std::wstring::npos)
+    if (!Text)
     {
         return Count;
     }
-    Rest.erase(0, First);
     wchar_t* End = nullptr;
-    const long Value = std::wcstol(Rest.c_str(), &End, 10);
-    if (End != Rest.c_str() && Value > 0)
+    const long Value = std::wcstol(Text, &End, 10);
+    if (End != Text && Value > 0)
     {
         Count = static_cast<int32_t>(Value);
-    }
-    return Count > 50 ? 50 : Count;
-}
-
-static int32_t CountFromFString(const FString& Arguments)
-{
-    int32_t Count = 1;
-    const wchar_t* Text = *Arguments;
-    if (Text)
-    {
-        wchar_t* End = nullptr;
-        const long Value = std::wcstol(Text, &End, 10);
-        if (End != Text && Value > 0)
-        {
-            Count = static_cast<int32_t>(Value);
-        }
     }
     return Count > 50 ? 50 : Count;
 }
@@ -146,58 +127,94 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
     return Spawned;
 }
 
-// ---------------------------------------------------------------------------------------
-// The console: UFortCheatManager::SpawnBot is the Core command that answers "needs 11.00+".
-// The detour replaces it, so "cheat spawnbot [count]" in the game's console spawns the bots
-// with the manual code above.
-// ---------------------------------------------------------------------------------------
-
-static void (*SpawnBotOriginal)(UFortCheatManager*, const FString&) = nullptr;
-
-static void SpawnBotHook(UFortCheatManager* Self, const FString& Arguments)
+/**
+ * Reads "spawnbot [count]" / "bot [count]" / "cheat spawnbot [count]" from a console line.
+ * Count out stays 0 when the line is not a spawnbot command.
+ */
+static bool ParseSpawnBot(const std::wstring& RawLine, int32_t& OutCount)
 {
-    AFortPlayerController* PlayerController = Self ? Self->GetPlayerController() : nullptr;
-    if (!PlayerController)
+    std::wstring Line = RawLine;
+    size_t First = Line.find_first_not_of(L" \t");
+    if (First == std::wstring::npos)
     {
-        Log::Warning(L"spawnbot: the cheat manager has no player controller");
-        return;
+        return false;
+    }
+    Line.erase(0, First);
+
+    if (Line.size() > 6 && _wcsnicmp(Line.c_str(), L"cheat ", 6) == 0)
+    {
+        Line.erase(0, 6);
+        First = Line.find_first_not_of(L" \t");
+        if (First == std::wstring::npos)
+        {
+            return false;
+        }
+        Line.erase(0, First);
     }
 
-    const int32_t Count = CountFromFString(Arguments);
-    const int32_t Spawned = SpawnManualBots(PlayerController, Count);
-    Log::Info(L"Host command: spawnbot asked for {}, spawned {}", Count, Spawned);
-}
-
-static void InstallSpawnBotHook()
-{
-    // A member function pointer of a non-virtual method holds its code address, its first word (MSVC).
-    void (UFortCheatManager::*Member)(const FString&) = &UFortCheatManager::SpawnBot;
-    void* Target = *reinterpret_cast<void**>(&Member);
-
-    Hooks::Detour(L"UFortCheatManager::SpawnBot", Target,
-        reinterpret_cast<void*>(&SpawnBotHook),
-        reinterpret_cast<void**>(&SpawnBotOriginal));
-}
-
-static bool TryHostSpawnBot(const std::wstring& Line, AFortPlayerController* Caller)
-{
-    static const std::wstring Names[] = { L"spawnbot", L"bot" };
-    for (const std::wstring& Name : Names)
+    static const wchar_t* const Names[] = { L"spawnbot", L"bot" };
+    for (const wchar_t* Name : Names)
     {
-        if (Line.compare(0, Name.size(), Name) != 0)
+        const size_t Length = std::wcslen(Name);
+        if (Line.size() < Length || _wcsnicmp(Line.c_str(), Name, Length) != 0)
         {
             continue;
         }
-        if (Line.size() > Name.size() && Line[Name.size()] != L' ' && Line[Name.size()] != L'\t')
+        if (Line.size() > Length && Line[Length] != L' ' && Line[Length] != L'\t')
         {
             continue;
         }
-        const int32_t Count = SpawnBotCount(Line, 0, Name.size());
-        const int32_t Spawned = SpawnManualBots(Caller, Count);
-        Log::Info(L"Host command: spawnbot asked for {}, spawned {}", Count, Spawned);
+        OutCount = CountFromText(Line.c_str() + Length);
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------------------
+// The console: the client sends the line to AFortPlayerController::RunServerCheat, which is
+// where "command not recognized" comes from. The detour answers spawnbot before that, so
+// "cheat spawnbot [count]" in the game's console spawns the bots with the manual code.
+// ---------------------------------------------------------------------------------------
+
+static void (*RunServerCheatOriginal)(AFortPlayerController*, const FString&) = nullptr;
+
+static void RunServerCheatHook(AFortPlayerController* Self, const FString& Msg)
+{
+    const wchar_t* const Text = *Msg;
+    int32_t Count = 0;
+    if (Text && ParseSpawnBot(std::wstring(Text), Count))
+    {
+        Log::Info(L"Console command: spawnbot asked for {}", Count);
+        SpawnManualBots(Self, Count);
+        return;
+    }
+
+    if (RunServerCheatOriginal)
+    {
+        RunServerCheatOriginal(Self, Msg);
+        return;
+    }
+    static FString Rest;
+    static FString Target;
+    if (UFortCheatManager::SplitCheatTarget(Msg, Rest, Target) && Self)
+    {
+        if (AFortCheatManager* CheatManager = Cast<AFortCheatManager>(Self->CheatManager))
+        {
+            CheatManager->ProcessConsoleExec(Rest, nullptr, Self);
+        }
+    }
+}
+
+static void InstallConsoleHooks()
+{
+    void (AFortPlayerController::*RunCheat)(const FString&) = &AFortPlayerController::RunServerCheat;
+    void* RunTarget = *reinterpret_cast<void**>(&RunCheat);
+    if (RunTarget)
+    {
+        Hooks::Detour(L"AFortPlayerController::RunServerCheat", RunTarget,
+            reinterpret_cast<void*>(&RunServerCheatHook),
+            reinterpret_cast<void**>(&RunServerCheatOriginal));
+    }
 }
 
 static void Run(const std::wstring& Line)
@@ -219,10 +236,10 @@ static void Run(const std::wstring& Line)
         return;
     }
 
-    // spawnbot / bot: on builds without Epic's player bots the cheat answers "needs 11.00+",
-    // so the host makes the bots itself (Erbium's way).
-    if (TryHostSpawnBot(Line, Players[0]))
+    int32_t Count = 0;
+    if (ParseSpawnBot(Line, Count))
     {
+        SpawnManualBots(Players[0], Count);
         return;
     }
 
@@ -317,7 +334,7 @@ static DWORD WINAPI Serve(void*)
 
 void FortHostCommands::Listen()
 {
-    InstallSpawnBotHook();
+    InstallConsoleHooks();
     if (const HANDLE Thread = CreateThread(nullptr, 0, &Serve, nullptr, 0, nullptr))
     {
         CloseHandle(Thread);
