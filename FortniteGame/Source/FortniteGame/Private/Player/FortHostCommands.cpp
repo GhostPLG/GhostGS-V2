@@ -6,6 +6,7 @@
 #include "Athena/FortPlayerStateAthena.h"
 #include "Athena/FortPlayerPawnAthena.h"
 #include "Engine/World.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "GameThread.h"
@@ -74,18 +75,17 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
     }
     APawn* CallerPawn = Caller->Pawn;
     UWorld* World = CallerPawn ? CallerPawn->GetWorld() : nullptr;
-    AFortGameMode* GameMode = World ? Cast<AFortGameMode>(reinterpret_cast<UObject*>(World->GetAuthGameMode())) : nullptr;
-    AFortGameStateAthena* GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
+    AGameModeBase* GameMode = World ? World->GetAuthGameMode() : nullptr;
     if (!World || !GameMode || !CallerPawn)
     {
         Log::Warning(L"spawnbot: no pawn, game mode or world to spawn bots in");
         return 0;
     }
 
-    static UClass* const ControllerClass = FindObject<UClass>(L"/Game/Athena/Athena_PlayerController.Athena_PlayerController_C");
+    UClass* const ControllerClass = GameMode->PlayerControllerClass;
     if (!ControllerClass || !GameMode->DefaultPawnClass)
     {
-        Log::Warning(L"spawnbot: the player controller or default pawn class wasn't found");
+        Log::Warning(L"spawnbot: the game mode has no player controller or default pawn class");
         return 0;
     }
 
@@ -117,9 +117,7 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
 
         PlayerState->SetOwner(Controller);
         Controller->PlayerState = PlayerState;
-        Controller->OnRep_PlayerState();
         Pawn->PlayerState = PlayerState;
-        Pawn->OnRep_PlayerState();
 
         Pawn->SetMaxHealth(100.f);
 
@@ -129,18 +127,10 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
         //   if (PlayerState->HasSquadId()) PlayerState->SquadId = PlayerState->TeamIndex - 3;
         //   if (PlayerState->HasbIsABot()) PlayerState->bIsABot = true;
 
-        const std::wstring Name = L"Bot (#" + std::to_wstring(Spawned + 1) + L")";
-        const FString BotName(Name.c_str());
-        Controller->ServerChangeName(BotName);
-        PlayerState->OnRep_PlayerName();
-
         ++Spawned;
     }
 
-    if (GameState)
-    {
-        Log::Info(L"spawnbot: {} bot(s) spawned around the player", Spawned);
-    }
+    Log::Info(L"spawnbot: {} bot(s) spawned around the player", Spawned);
     return Spawned;
 }
 
