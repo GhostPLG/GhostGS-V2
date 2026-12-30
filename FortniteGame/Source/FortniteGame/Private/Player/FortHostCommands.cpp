@@ -170,9 +170,13 @@ static void SpawnBotHook(UFortCheatManager* Self, const FString& Arguments)
 
 static void InstallSpawnBotHook()
 {
-    using FFunction = void(*)(UFortCheatManager*, const FString&);
-    Hooks::Detour(L"UFortCheatManager::SpawnBot", reinterpret_cast<void*>(&UFortCheatManager::SpawnBot),
-        &SpawnBotHook, reinterpret_cast<FFunction*>(&SpawnBotOriginal));
+    // A member function pointer of a non-virtual method holds its code address, its first word (MSVC).
+    void (UFortCheatManager::*Member)(const FString&) = &UFortCheatManager::SpawnBot;
+    void* Target = *reinterpret_cast<void**>(&Member);
+
+    Hooks::Detour(L"UFortCheatManager::SpawnBot", Target,
+        reinterpret_cast<void*>(&SpawnBotHook),
+        reinterpret_cast<void**>(&SpawnBotOriginal));
 }
 
 static bool TryHostSpawnBot(const std::wstring& Line, AFortPlayerController* Caller)
