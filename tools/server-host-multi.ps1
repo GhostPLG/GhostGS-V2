@@ -6,10 +6,15 @@
   O tools\server-host.ps1 nao tem porta nem playlist: ele lanca tudo na 7777 e no
   playlistId padrao (2 = solo). Este script le aquele arquivo, injeta na lista de
   argumentos de cada servidor:
+    -CoreMap=/Game/Athena/Maps/Athena_Terrain?playlistId=<2|10|9>?Port=<porta>
     -port=<PortBase + indice - 1>
-    -CoreMap=/Game/Athena/Maps/Athena_Terrain?playlistId=<2|10|9>
   e executa uma copia temporaria. O resto (injecao do CoreRedirect/Core.dll,
   -caldera, -fltoken, reinicio automatico) continua o do server-host.ps1 original.
+
+  A porta vai na URL do mapa porque o CoreV2 nao trata o switch -port= (nao existe
+  no Configuration.cpp dele): todos os servidores subiam em 7777 e dois deles
+  falhavam no bind, reiniciando em loop. A URL do mundo e o caminho que a UE le
+  para ouvror (Map?listen?Port=7779).
 
   Uso:
     powershell -ExecutionPolicy Bypass -File tools\server-host-multi.ps1
@@ -17,8 +22,8 @@
 
   O backend precisa do mapa porta -> modo no .env:
     GAME_SERVERS=7777:Playlist_DefaultSolo,7778:Playlist_DefaultDuo,7779:Playlist_DefaultSquad
-  Mas ele tambem le attributes.PLAYLISTID_i da sessao, entao o playlistId acima
-  basta para o modo sair certo.
+  Ele tambem le attributes.PLAYLISTID_i da sessao, mas GAME_SERVERS e o que garante
+  que cada modo vai para a porta certa (inclusive no fallback do matchmaker).
 #>
 param(
     [int]$Servers = 3,
@@ -45,7 +50,7 @@ $playlistIds = @(2, 10, 9)
 $modeNames = @("solo", "duo", "squad")
 
 $portLine = '        "-port=$([int]$env:CORE_BASE_PORT + ([int]$Index - 1))",'
-$mapLine = '        "-CoreMap=/Game/Athena/Maps/Athena_Terrain?playlistId=$(@(2,10,9)[(([int]$Index - 1) % 3)])",'
+$mapLine = '        "-CoreMap=/Game/Athena/Maps/Athena_Terrain?playlistId=$(@(2,10,9)[(([int]$Index - 1) % 3)])?Port=$([int]$env:CORE_BASE_PORT + ([int]$Index - 1))",'
 
 $inject = $portLine + $nl + $mapLine
 $patched = $null
