@@ -5,6 +5,7 @@
 #include "Athena/FortPlayerControllerAthena.h"
 #include "Athena/FortPlayerStateAthena.h"
 #include "Athena/FortPlayerPawnAthena.h"
+#include "Athena/AI/CoreAthenaBotController.h"
 #include "Engine/World.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/GameStateBase.h"
@@ -207,6 +208,36 @@ static void InstallConsoleHooks()
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Random per-bot skill level (5 to 10): FCoreAthenaBotManager::RegisterBot calls
+// FCoreAthenaBotController::InitializeSkills(Settings.Level), one number for the whole
+// lobby. The detour swaps that number for a random one per bot, so the match is a mix of
+// difficulties instead of every bot at the same level.
+// ---------------------------------------------------------------------------------------
+
+static void (*InitializeSkillsOriginal)(FCoreAthenaBotController*, int32_t) = nullptr;
+
+static void InitializeSkillsHook(FCoreAthenaBotController* Self, int32_t Level)
+{
+    const int32_t RandomLevel = 5 + (FMath::Rand() % 6); // 5..10
+    if (InitializeSkillsOriginal)
+    {
+        InitializeSkillsOriginal(Self, RandomLevel);
+    }
+}
+
+static void InstallBotLevelHook()
+{
+    void (FCoreAthenaBotController::*Member)(int32_t) = &FCoreAthenaBotController::InitializeSkills;
+    void* Target = *reinterpret_cast<void**>(&Member);
+    if (Target)
+    {
+        Hooks::Detour(L"FCoreAthenaBotController::InitializeSkills", Target,
+            reinterpret_cast<void*>(&InitializeSkillsHook),
+            reinterpret_cast<void**>(&InitializeSkillsOriginal));
+    }
+}
+
 static void Run(const std::wstring& Line)
 {
     Log::Info(L"Host command: {}", Line);
@@ -325,6 +356,7 @@ static DWORD WINAPI Serve(void*)
 void FortHostCommands::Listen()
 {
     InstallConsoleHooks();
+    InstallBotLevelHook();
     if (const HANDLE Thread = CreateThread(nullptr, 0, &Serve, nullptr, 0, nullptr))
     {
         CloseHandle(Thread);
