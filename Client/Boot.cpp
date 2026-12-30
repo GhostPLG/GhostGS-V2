@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Boot.h"
 #include "Building/BuildingSMActor.h"
+#include "Configuration.h"
 #include "CrashLog.h"
 #include "Diagnostics.h"
 #include "Finder.h"
