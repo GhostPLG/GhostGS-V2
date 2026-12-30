@@ -1,12 +1,15 @@
 <#
-  server-host-multi.ps1 - sobe os servidores do CoreV2 com uma porta por servidor,
-  para rodar solo (7777), duo (7778) e squad (7779) ao mesmo tempo.
+  server-host-multi.ps1 - sobe os servidores do CoreV2, um por modo:
+  1 = solo (playlistId=2, porta 7777), 2 = duo (playlistId=10, porta 7778),
+  3 = squad (playlistId=9, porta 7779).
 
-  O tools\server-host.ps1 nao tem parametro de porta: ele lanca todos na 7777. Este
-  script le aquele arquivo, injeta "-port=<PortBase + indice - 1>" na lista de argumentos
-  de cada servidor e executa uma copia temporaria. O resto (injecao do
-  CoreRedirect/Core.dll, -caldera, -fltoken, reinicio automatico) continua sendo o do
-  server-host.ps1 original, intocado.
+  O tools\server-host.ps1 nao tem porta nem playlist: ele lanca tudo na 7777 e no
+  playlistId padrao (2 = solo). Este script le aquele arquivo, injeta na lista de
+  argumentos de cada servidor:
+    -port=<PortBase + indice - 1>
+    -CoreMap=/Game/Athena/Maps/Athena_Terrain?playlistId=<2|10|9>
+  e executa uma copia temporaria. O resto (injecao do CoreRedirect/Core.dll,
+  -caldera, -fltoken, reinicio automatico) continua o do server-host.ps1 original.
 
   Uso:
     powershell -ExecutionPolicy Bypass -File tools\server-host-multi.ps1
@@ -14,6 +17,8 @@
 
   O backend precisa do mapa porta -> modo no .env:
     GAME_SERVERS=7777:Playlist_DefaultSolo,7778:Playlist_DefaultDuo,7779:Playlist_DefaultSquad
+  Mas ele tambem le attributes.PLAYLISTID_i da sessao, entao o playlistId acima
+  basta para o modo sair certo.
 #>
 param(
     [int]$Servers = 3,
@@ -31,23 +36,26 @@ if (-not (Test-Path -LiteralPath $hostScript)) {
     throw "Nao encontrado: $hostScript"
 }
 
-# ReadAllText detecta o BOM (UTF-8, UTF-16 LE/BE) e usa UTF-8 quando nao ha BOM.
-# Get-Content -Encoding UTF8 transformava um arquivo em UTF-16 em lixo e o ponto de
-# injecao nunca era achado.
 $plant = [System.IO.File]::ReadAllText($hostScript)
 $nl = if ($plant.Contains("`r`n")) { "`r`n" } else { "`n" }
 
-# A expressao fica literal na copia: e o server-host.ps1 quem avalia, por servidor.
-$portLine = '        "-port=$([int]$env:CORE_BASE_PORT + ([int]$Index - 1))",'
+# Ids de playlist do 7.40: 2 solo, 10 duo, 9 squad (o CoreV2 le o playlistId da URL do
+# -CoreMap; a sessao que ele cria sai com attributes.PLAYLISTID_i desse valor).
+$playlistIds = @(2, 10, 9)
+$modeNames = @("solo", "duo", "squad")
 
+$portLine = '        "-port=$([int]$env:CORE_BASE_PORT + ([int]$Index - 1))",'
+$mapLine = '        "-CoreMap=/Game/Athena/Maps/Athena_Terrain?playlistId=$(@(2,10,9)[(([int]$Index - 1) % 3)])",'
+
+$inject = $portLine + $nl + $mapLine
 $patched = $null
 
-# 1) a lista de argumentos: injeta como primeiro item
+# 1) a lista de argumentos: injeta como primeiros itens
 $rxArgs = [regex]'(?m)^[ \t]*\$argList\s*=\s*@\([ \t]*\r?$'
 $m = $rxArgs.Match($plant)
 if ($m.Success) {
     $cut = $m.Index + $m.Length
-    $patched = $plant.Substring(0, $cut) + $nl + $portLine + $plant.Substring($cut)
+    $patched = $plant.Substring(0, $cut) + $nl + $inject + $plant.Substring($cut)
 }
 
 # 2) senao, depois da linha do -MpcRegion=
@@ -58,7 +66,7 @@ if (-not $patched) {
     foreach ($line in $lines) {
         $out.Add($line)
         if (-not $done -and $line -like '*-MpcRegion=*') {
-            $out.Add($portLine)
+            $out.Add($portLine); $out.Add($mapLine)
             $done = $true
         }
     }
@@ -73,7 +81,7 @@ if (-not $patched) {
     foreach ($line in $lines) {
         $out.Add($line)
         if (-not $done -and $line -like '*-CoreMode=*') {
-            $out.Add($portLine)
+            $out.Add($portLine); $out.Add($mapLine)
             $done = $true
         }
     }
@@ -84,7 +92,7 @@ if (-not $patched) {
     $head = $plant
     if ($head.Length -gt 300) { $head = $head.Substring(0, 300) }
     $shown = ($head -replace "`r", "" -replace "`n", " | ")
-    throw ("Nao achei onde injetar -port no server-host.ps1 " +
+    throw ("Nao achei onde injetar -port/-CoreMap no server-host.ps1 " +
         "(nem `$argList = @(, nem -MpcRegion=, nem -CoreMode=). " +
         "Comeco do arquivo como foi lido: " + $shown)
 }
@@ -92,11 +100,11 @@ if (-not $patched) {
 $temp = Join-Path $env:TEMP ("server-host-ports-{0}.ps1" -f [guid]::NewGuid().ToString("N"))
 Set-Content -LiteralPath $temp -Value $patched -Encoding UTF8
 
-$labels = @("solo", "duo", "squad")
 Write-Host "Servidores: $Servers | porta base: $PortBase | backend: $Backend"
 for ($i = 0; $i -lt $Servers; $i++) {
-    $mode = if ($i -lt $labels.Count) { $labels[$i] } else { "servidor $($i + 1)" }
-    Write-Host ("  [{0}] porta {1} -> {2}" -f ($i + 1), ($PortBase + $i), $mode)
+    $mode = if ($i -lt $modeNames.Count) { $modeNames[$i] } else { "servidor $($i + 1)" }
+    $pid2 = $playlistIds[$i % $playlistIds.Count]
+    Write-Host ("  [{0}] porta {1} -> {2} (playlistId {3})" -f ($i + 1), ($PortBase + $i), $mode, $pid2)
 }
 Write-Host "Confira o GAME_SERVERS do .env da backend com esse mesmo mapa."
 
