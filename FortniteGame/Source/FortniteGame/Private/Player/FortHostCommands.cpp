@@ -192,16 +192,6 @@ static void RunServerCheatHook(AFortPlayerController* Self, const FString& Msg)
     if (RunServerCheatOriginal)
     {
         RunServerCheatOriginal(Self, Msg);
-        return;
-    }
-    static FString Rest;
-    static FString Target;
-    if (UFortCheatManager::SplitCheatTarget(Msg, Rest, Target) && Self)
-    {
-        if (AFortCheatManager* CheatManager = Cast<AFortCheatManager>(Self->CheatManager))
-        {
-            CheatManager->ProcessConsoleExec(Rest, nullptr, Self);
-        }
     }
 }
 
