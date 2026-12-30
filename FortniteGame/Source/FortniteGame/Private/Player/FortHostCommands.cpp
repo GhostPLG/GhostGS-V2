@@ -2,6 +2,9 @@
 #include "Player/FortHostCommands.h"
 #include "Player/FortCheatManager.h"
 #include "Player/FortPlayerController.h"
+#include "Athena/FortPlayerControllerAthena.h"
+#include "Athena/FortPlayerStateAthena.h"
+#include "Athena/FortPlayerPawnAthena.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
@@ -9,6 +12,7 @@
 #include "Log.h"
 #include "Templates/Casts.h"
 
+#include <cwchar>
 #include <format>
 #include <string>
 
@@ -35,6 +39,132 @@ static TArray<AFortPlayerController*> PlayersInMatch()
     return Players;
 }
 
+// ---------------------------------------------------------------------------------------
+// spawnbot for builds without Epic's player bots (before 11.00, e.g. 7.40)
+//
+// The CoreV2 cheat answers "spawnbot needs a build with Epic's player bots (11.00+)" there.
+// This is Erbium's approach: a bot is a player made by hand (pawn + controller + player
+// state), possessed, and put in the match like a joining player would be.
+// ---------------------------------------------------------------------------------------
+
+static int32_t SpawnBotCount(const std::wstring& Line, size_t NameAt, size_t NameLength)
+{
+    int32_t Count = 1;
+    std::wstring Rest = Line.substr(NameAt + NameLength);
+    const size_t First = Rest.find_first_not_of(L" \t");
+    if (First == std::wstring::npos)
+    {
+        return Count;
+    }
+    Rest.erase(0, First);
+    wchar_t* End = nullptr;
+    const long Value = std::wcstol(Rest.c_str(), &End, 10);
+    if (End != Rest.c_str() && Value > 0)
+    {
+        Count = static_cast<int32_t>(Value);
+    }
+    return Count > 50 ? 50 : Count;
+}
+
+static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
+{
+    if (!Caller)
+    {
+        return 0;
+    }
+    APawn* CallerPawn = Caller->Pawn;
+    UWorld* World = CallerPawn ? CallerPawn->GetWorld() : nullptr;
+    AFortGameMode* GameMode = World ? Cast<AFortGameMode>(reinterpret_cast<UObject*>(World->GetAuthGameMode())) : nullptr;
+    AFortGameStateAthena* GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
+    if (!World || !GameMode || !CallerPawn)
+    {
+        Log::Warning(L"spawnbot: no pawn, game mode or world to spawn bots in");
+        return 0;
+    }
+
+    static UClass* const ControllerClass = FindObject<UClass>(L"/Game/Athena/Athena_PlayerController.Athena_PlayerController_C");
+    if (!ControllerClass || !GameMode->DefaultPawnClass)
+    {
+        Log::Warning(L"spawnbot: the player controller or default pawn class wasn't found");
+        return 0;
+    }
+
+    int32_t Spawned = 0;
+    for (int32_t Index = 0; Index < Count; ++Index)
+    {
+        const FTransform Transform = CallerPawn->GetTransform();
+
+        AFortPlayerPawnAthena* Pawn = Cast<AFortPlayerPawnAthena>(
+            World->SpawnActor(GameMode->DefaultPawnClass, &Transform));
+        AFortPlayerControllerAthena* Controller = Cast<AFortPlayerControllerAthena>(
+            World->SpawnActor(ControllerClass, &Transform));
+        if (!Pawn || !Controller)
+        {
+            Log::Warning(L"spawnbot: the pawn or controller couldn't be spawned");
+            continue;
+        }
+
+        Controller->Possess(Pawn);
+        Controller->MyFortPawn = Pawn;
+
+        AFortPlayerStateAthena* PlayerState = Cast<AFortPlayerStateAthena>(
+            World->SpawnActor(AFortPlayerStateAthena::StaticClass(), &Transform));
+        if (!PlayerState)
+        {
+            Log::Warning(L"spawnbot: the player state couldn't be spawned");
+            continue;
+        }
+
+        PlayerState->SetOwner(Controller);
+        Controller->PlayerState = PlayerState;
+        Controller->OnRep_PlayerState();
+        Pawn->PlayerState = PlayerState;
+        Pawn->OnRep_PlayerState();
+
+        Pawn->SetMaxHealth(100.f);
+
+        // Team / squad: uncomment when this fork exposes AFortGameMode::PickTeam and the
+        // player state's TeamIndex/SquadId (the Erbium build does):
+        //   PlayerState->TeamIndex = AFortGameMode::PickTeam(GameMode, 0, Controller);
+        //   if (PlayerState->HasSquadId()) PlayerState->SquadId = PlayerState->TeamIndex - 3;
+        //   if (PlayerState->HasbIsABot()) PlayerState->bIsABot = true;
+
+        const std::wstring Name = L"Bot (#" + std::to_wstring(Spawned + 1) + L")";
+        const FString BotName(Name.c_str());
+        Controller->ServerChangeName(BotName);
+        PlayerState->OnRep_PlayerName();
+
+        ++Spawned;
+    }
+
+    if (GameState)
+    {
+        Log::Info(L"spawnbot: {} bot(s) spawned around the player", Spawned);
+    }
+    return Spawned;
+}
+
+static bool TryHostSpawnBot(const std::wstring& Line, AFortPlayerController* Caller)
+{
+    static const std::wstring Names[] = { L"spawnbot", L"bot" };
+    for (const std::wstring& Name : Names)
+    {
+        if (Line.compare(0, Name.size(), Name) != 0)
+        {
+            continue;
+        }
+        if (Line.size() > Name.size() && Line[Name.size()] != L' ' && Line[Name.size()] != L'\t')
+        {
+            continue;
+        }
+        const int32_t Count = SpawnBotCount(Line, 0, Name.size());
+        const int32_t Spawned = SpawnManualBots(Caller, Count);
+        Log::Info(L"Host command: spawnbot asked for {}, spawned {}", Count, Spawned);
+        return true;
+    }
+    return false;
+}
+
 static void Run(const std::wstring& Line)
 {
     Log::Info(L"Host command: {}", Line);
@@ -51,6 +181,13 @@ static void Run(const std::wstring& Line)
         {
             Log::Info(L"Host command: {}", static_cast<APlayerState*>(Player->PlayerState)->GetPlayerName().ToStdString());
         }
+        return;
+    }
+
+    // spawnbot / bot: on builds without Epic's player bots the cheat answers "needs 11.00+",
+    // so the host makes the bots itself (Erbium's way).
+    if (TryHostSpawnBot(Line, Players[0]))
+    {
         return;
     }
 
