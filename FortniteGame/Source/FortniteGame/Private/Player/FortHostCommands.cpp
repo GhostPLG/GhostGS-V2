@@ -83,7 +83,8 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
     }
 
     UClass* const ControllerClass = GameMode->PlayerControllerClass;
-    if (!ControllerClass || !GameMode->DefaultPawnClass)
+    UClass* const PawnClass = GameMode->GetDefaultPawnClassForController(Caller);
+    if (!ControllerClass || !PawnClass)
     {
         Log::Warning(L"spawnbot: the game mode has no player controller or default pawn class");
         return 0;
@@ -95,9 +96,9 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
         const FTransform Transform = CallerPawn->GetTransform();
 
         AFortPlayerPawnAthena* Pawn = Cast<AFortPlayerPawnAthena>(
-            World->SpawnActor(GameMode->DefaultPawnClass, &Transform));
-        AFortPlayerControllerAthena* Controller = Cast<AFortPlayerControllerAthena>(
-            World->SpawnActor(ControllerClass, &Transform));
+            World->SpawnActor(PawnClass, &Transform));
+        AFortPlayerControllerAthena* Controller =
+            static_cast<AFortPlayerControllerAthena*>(World->SpawnActor(ControllerClass, &Transform));
         if (!Pawn || !Controller)
         {
             Log::Warning(L"spawnbot: the pawn or controller couldn't be spawned");
