@@ -10,6 +10,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "GameThread.h"
+#include "Hooks.h"
 #include "Log.h"
 #include "Templates/Casts.h"
 
@@ -43,9 +44,9 @@ static TArray<AFortPlayerController*> PlayersInMatch()
 // ---------------------------------------------------------------------------------------
 // spawnbot for builds without Epic's player bots (before 11.00, e.g. 7.40)
 //
-// The CoreV2 cheat answers "spawnbot needs a build with Epic's player bots (11.00+)" there.
-// This is Erbium's approach: a bot is a player made by hand (pawn + controller + player
-// state), possessed, and put in the match like a joining player would be.
+// Core's own spawnbot answers "spawnbot needs a build with Epic's player bots (11.00+)"
+// there. This is Erbium's approach: a bot is a player made by hand (pawn + controller +
+// player state), possessed, and put in the match like a joining player would be.
 // ---------------------------------------------------------------------------------------
 
 static int32_t SpawnBotCount(const std::wstring& Line, size_t NameAt, size_t NameLength)
@@ -63,6 +64,22 @@ static int32_t SpawnBotCount(const std::wstring& Line, size_t NameAt, size_t Nam
     if (End != Rest.c_str() && Value > 0)
     {
         Count = static_cast<int32_t>(Value);
+    }
+    return Count > 50 ? 50 : Count;
+}
+
+static int32_t CountFromFString(const FString& Arguments)
+{
+    int32_t Count = 1;
+    const wchar_t* Text = *Arguments;
+    if (Text)
+    {
+        wchar_t* End = nullptr;
+        const long Value = std::wcstol(Text, &End, 10);
+        if (End != Text && Value > 0)
+        {
+            Count = static_cast<int32_t>(Value);
+        }
     }
     return Count > 50 ? 50 : Count;
 }
@@ -122,17 +139,40 @@ static int32_t SpawnManualBots(AFortPlayerController* Caller, int32_t Count)
 
         Pawn->SetMaxHealth(100.f);
 
-        // Team / squad: uncomment when this fork exposes AFortGameMode::PickTeam and the
-        // player state's TeamIndex/SquadId (the Erbium build does):
-        //   PlayerState->TeamIndex = AFortGameMode::PickTeam(GameMode, 0, Controller);
-        //   if (PlayerState->HasSquadId()) PlayerState->SquadId = PlayerState->TeamIndex - 3;
-        //   if (PlayerState->HasbIsABot()) PlayerState->bIsABot = true;
-
         ++Spawned;
     }
 
     Log::Info(L"spawnbot: {} bot(s) spawned around the player", Spawned);
     return Spawned;
+}
+
+// ---------------------------------------------------------------------------------------
+// The console: UFortCheatManager::SpawnBot is the Core command that answers "needs 11.00+".
+// The detour replaces it, so "cheat spawnbot [count]" in the game's console spawns the bots
+// with the manual code above.
+// ---------------------------------------------------------------------------------------
+
+static void (*SpawnBotOriginal)(UFortCheatManager*, const FString&) = nullptr;
+
+static void SpawnBotHook(UFortCheatManager* Self, const FString& Arguments)
+{
+    AFortPlayerController* PlayerController = Self ? Self->GetPlayerController() : nullptr;
+    if (!PlayerController)
+    {
+        Log::Warning(L"spawnbot: the cheat manager has no player controller");
+        return;
+    }
+
+    const int32_t Count = CountFromFString(Arguments);
+    const int32_t Spawned = SpawnManualBots(PlayerController, Count);
+    Log::Info(L"Host command: spawnbot asked for {}, spawned {}", Count, Spawned);
+}
+
+static void InstallSpawnBotHook()
+{
+    using FFunction = void(*)(UFortCheatManager*, const FString&);
+    Hooks::Detour(L"UFortCheatManager::SpawnBot", reinterpret_cast<void*>(&UFortCheatManager::SpawnBot),
+        &SpawnBotHook, reinterpret_cast<FFunction*>(&SpawnBotOriginal));
 }
 
 static bool TryHostSpawnBot(const std::wstring& Line, AFortPlayerController* Caller)
@@ -273,6 +313,7 @@ static DWORD WINAPI Serve(void*)
 
 void FortHostCommands::Listen()
 {
+    InstallSpawnBotHook();
     if (const HANDLE Thread = CreateThread(nullptr, 0, &Serve, nullptr, 0, nullptr))
     {
         CloseHandle(Thread);
