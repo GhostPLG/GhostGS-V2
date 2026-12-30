@@ -1,14 +1,15 @@
 #include "pch.h"
 #include "Boot.h"
 #include "Building/BuildingSMActor.h"
-#include "Configuration.h"
 #include "CrashLog.h"
 #include "Diagnostics.h"
 #include "Finder.h"
 #include "GameThread.h"
 #include "Hooks.h"
 #include "Log.h"
+#include "Natives.h"
 #include "Packed.h"
+
 #include "Engine/Console.h"
 #include "Engine/GameEngine.h"
 #include "Engine/GameViewportClient.h"
@@ -94,9 +95,19 @@ static void Start()
     UAthenaHUDContext::Hook();
     // Packed builds only: the packer checks its decrypted code as the initial load ends, and patches
     // present at that moment hang the game, so the detours go in once the engine is up.
-    Packed::WaitForCodeCheck(true);
-    // TryToAutoPickupWeapon's guard (the owner's OK, #523): found from its log line, which a packed build's references
-    // hold only once the stub has decrypted the code, so they are read again first.
+    if (Natives::GWorld && *Natives::GWorld)
+    {
+        // Injected after FEngineLoop::Init already completed (CoreClient loaded late, e.g. after the login):
+        // the broadcast WaitForCodeCheck waits for has passed, so waiting here would hold the hooks and the
+        // console key forever.
+        Log::Info(L"Packed exe: the engine loop is already up; enabling the hooks now");
+    }
+    else
+    {
+        Packed::WaitForCodeCheck(true);
+    }
+    // TryToAutoPickupWeapon's guard (the owner's OK, #523): found from its log line, which a
+    // packed build's references hold only once the stub has decrypted the code, so they are read again first.
     if (Packed::IsPacked())
     {
         Finder::RescanStringRefs();
