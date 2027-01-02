@@ -2,6 +2,7 @@
 #include "Settings1241.h"
 #include "SettingsEngine.h"
 #include "CustomSettings.h"
+#include "SettingsExtras.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -796,6 +797,18 @@ namespace CoreV2::SettingsTab
             AddBool(Building, ResetOnRelease, L"CoreV2ResetOnRelease", L"Reset on Release",
                 L"When enabled, building edits are reset when the Reset Building Edit key is released.", false);
 
+            auto Loadout = NewCollection(L"CoreV2LoadoutCollection", L"Preferred Item Slots");
+            At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Loadout);
+            AddBool(Loadout, PreferredSlots, L"CoreV2PreferredSlots", L"Preferred Item Slots",
+                L"When enabled, picked up weapons go to the slot chosen for their type.", false);
+            static const wchar_t* SlotTypes[] = { L"Unassigned", L"Assault Rifle", L"Shotgun", L"SMG", L"Pistol",
+                L"Sniper/Bow", L"Launcher", L"Utility", L"Consumable Item" };
+            AddNumber(Loadout, LoadoutSlot1, L"CoreV2LoadoutSlot1", L"Slot 1", L"Weapon type that goes to slot 1.", 0, 8, 1, 0, SlotTypes);
+            AddNumber(Loadout, LoadoutSlot2, L"CoreV2LoadoutSlot2", L"Slot 2", L"Weapon type that goes to slot 2.", 0, 8, 1, 0, SlotTypes);
+            AddNumber(Loadout, LoadoutSlot3, L"CoreV2LoadoutSlot3", L"Slot 3", L"Weapon type that goes to slot 3.", 0, 8, 1, 0, SlotTypes);
+            AddNumber(Loadout, LoadoutSlot4, L"CoreV2LoadoutSlot4", L"Slot 4", L"Weapon type that goes to slot 4.", 0, 8, 1, 0, SlotTypes);
+            AddNumber(Loadout, LoadoutSlot5, L"CoreV2LoadoutSlot5", L"Slot 5", L"Weapon type that goes to slot 5.", 0, 8, 1, 0, SlotTypes);
+
             At<void(*)(UObj*, UObj*)>(Settings1241::RegisterSettingRva)(Registry, Top);
             bBuilt = true;
             Log(L"[Settings] colecao CoreV2 registrada no registry");
@@ -1053,6 +1066,33 @@ namespace CoreV2::SettingsTab
             bInMenuHook = false;
         }
 
+        // Hook do ProcessEvent do FortPlayerControllerAthena: usado so para rodar os extras
+        // (Disable Pre-Edits / Reset on Release / Preferred Item Slots) no game thread.
+        using ControllerEventFn = void(__fastcall*)(UObj*, UObj*, void*);
+        ControllerEventFn OriginalControllerProcessEvent = nullptr;
+        bool bInControllerHook = false;
+        ULONGLONG NextExtrasTick = 0;
+
+        void __fastcall ControllerProcessEventHook(UObj* Object, UObj* Function, void* Params)
+        {
+            if (OriginalControllerProcessEvent) OriginalControllerProcessEvent(Object, Function, Params);
+            if (bInControllerHook) return;
+            bInControllerHook = true;
+            __try
+            {
+                ULONGLONG Now = GetTickCount64();
+                if (Now >= NextExtrasTick)
+                {
+                    NextExtrasTick = Now + 8;
+                    SettingsExtras::Tick(Object, LocalPlayerObject());
+                }
+            }
+            __except (LogCrash(GetExceptionInformation(), "rodando os extras do jogador"))
+            {
+            }
+            bInControllerHook = false;
+        }
+
         void __fastcall OnInitializeHook(UObj* Registry, UObj* LocalPlayer)
         {
             if (OriginalOnInitialize) OriginalOnInitialize(Registry, LocalPlayer);
@@ -1125,6 +1165,26 @@ namespace CoreV2::SettingsTab
             {
                 Log(L"[Settings] nao consegui hookar o OptionsMenu (cdo=%p index=%d)", MenuDefault, Natives::ProcessEventIndex);
             }
+        }
+
+        if (auto ControllerClass = FindClass(L"FortPlayerControllerAthena"))
+        {
+            auto ControllerDefault = ClassDefaultObjectOf(ControllerClass);
+            if (ControllerDefault && Natives::ProcessEventIndex >= 0 &&
+                PatchSlot(ControllerDefault, Natives::ProcessEventIndex, nullptr,
+                    reinterpret_cast<void*>(&ControllerProcessEventHook),
+                    reinterpret_cast<void**>(&OriginalControllerProcessEvent), "player controller"))
+            {
+                Log(L"[Settings] hook do FortPlayerControllerAthena instalado (slot %d)", Natives::ProcessEventIndex);
+            }
+            else
+            {
+                Log(L"[Settings] nao consegui hookar o FortPlayerControllerAthena (cdo=%p)", ControllerDefault);
+            }
+        }
+        else
+        {
+            Log(L"[Settings] classe FortPlayerControllerAthena nao encontrada");
         }
         return true;
     }
