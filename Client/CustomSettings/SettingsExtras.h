@@ -194,11 +194,13 @@ namespace CoreV2::SettingsExtras
                     if (bDown && !KeyDown[i])
                         KeyPressedAt[i] = bEditOpened ? 0 : Now;
                     KeyDown[i] = bDown;
-                    if (!bDown || !KeyPressedAt[i])
-                        continue;
-                    if (Now - KeyPressedAt[i] < 150)
-                        continue;
-                    if (KeyPressedAt[i] >= HeldAt)
+                    if (!bDown) continue;
+                    // KeyPressedAt 0 = a tecla ja estava segurando quando a edicao abriu: conta
+                    // como segurada desde o inicio (antes o zero era descartado e o reset nunca
+                    // disparava nesse caso).
+                    bool bHeld = KeyPressedAt[i] == 0 || Now - KeyPressedAt[i] >= 150;
+                    if (!bHeld) continue;
+                    if (HeldKey < 0 || KeyPressedAt[i] < HeldAt)
                     {
                         HeldAt = KeyPressedAt[i];
                         HeldKey = i;
