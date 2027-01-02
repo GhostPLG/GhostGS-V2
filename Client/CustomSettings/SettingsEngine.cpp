@@ -3,6 +3,9 @@
 
 // ProcessEventIndex / FName_Construct vem do Natives.h do Core (resolvidos por versao pelo Finder).
 #include "../../Core/Public/Natives.h"
+// FMemory: as strings que entregamos a engine (FStr/FString) TEM de vir do alocador dela; se
+// vierem do malloc do CRT, a engine corrompe o heap ao liberar.
+#include "HAL/UnrealMemory.h"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -30,9 +33,6 @@ namespace CoreV2::Settings
         // corrompe o heap (era o que derrubava o jogo na varredura do GObjects). Aqui o nome e
         // resolvido uma vez por texto (o ponteiro do literal e estavel) para um FName, e a
         // comparacao e so de Index/Number.
-        //
-        // O FName do Natives.h (o da engine) e outro tipo, so declarado adiante la; os dois tem o
-        // mesmo layout (Index, Number), entao o ponteiro vai por reinterpret_cast.
         struct FNameCacheEntry
         {
             const wchar_t* Text = nullptr;
@@ -204,7 +204,8 @@ namespace CoreV2::Settings
     {
         FStr Out{};
         const size_t Length = wcslen(Text) + 1;
-        Out.Data = static_cast<wchar_t*>(malloc(Length * sizeof(wchar_t)));
+        // Alocador da engine: as strings que o data source devolve sao liberadas por ela.
+        Out.Data = static_cast<wchar_t*>(FMemory::Malloc(Length * sizeof(wchar_t), alignof(wchar_t)));
         if (Out.Data)
         {
             memcpy(Out.Data, Text, Length * sizeof(wchar_t));
@@ -215,8 +216,7 @@ namespace CoreV2::Settings
 
     void FreeString(FStr& String)
     {
-        // So para strings criadas por MakeString (malloc). NUNCA usar em FStr que veio do engine.
-        if (String.Data) free(String.Data);
+        if (String.Data) FMemory::Free(String.Data);
         String.Data = nullptr;
         String.Num = String.Max = 0;
     }
