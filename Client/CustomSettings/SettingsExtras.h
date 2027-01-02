@@ -70,8 +70,15 @@ namespace CoreV2::SettingsExtras
         bool __fastcall BlockEditHook(UObj* Controller, UObj* Building)
         {
             auto& S = CoreV2::CustomSettings::Settings;
-            bool bPreEdit = S.bDisablePreEdits && Building &&
-                Building == *(UObj**)((uint8_t*)Controller + ControllerBuildPreview);
+            UObj* Preview = *(UObj**)((uint8_t*)Controller + ControllerBuildPreview);
+            static int CallsLogged = 0;
+            if (CallsLogged < 5)
+            {
+                CallsLogged++;
+                Log(L"[Edit] block-edit hook called: building=%p preview=%p disablePreEdits=%ls",
+                    (void*)Building, (void*)Preview, S.bDisablePreEdits ? L"on" : L"off");
+            }
+            bool bPreEdit = S.bDisablePreEdits && Building && Building == Preview;
             if (bPreEdit)
             {
                 static bool bLogged = false;
@@ -261,6 +268,8 @@ namespace CoreV2::SettingsExtras
         FGuid Known[LastSlot + 1]{};
         UObj* KnownController = nullptr;
         bool bLoggedNoQuickBar = false;
+        bool bLoggedSlotArray = false;
+        bool bLoggedNotAthena = false;
 
         bool Contains(const wchar_t* Text, const wchar_t* Word) { return wcsstr(Text, Word) != nullptr; }
 
@@ -408,7 +417,14 @@ namespace CoreV2::SettingsExtras
         {
             if (!AthenaControllerClass) AthenaControllerClass = FindClass(L"FortPlayerControllerAthena");
             if (!AthenaControllerClass || !IsA((UObj*)Controller, AthenaControllerClass))
+            {
+                if (!bLoggedNotAthena)
+                {
+                    bLoggedNotAthena = true;
+                    Log(L"[Slots] controller %p nao e FortPlayerControllerAthena (classe=%p)", (void*)Controller, AthenaControllerClass);
+                }
                 return;
+            }
             auto QuickBars = *(uint8_t**)(Controller + ControllerQuickBars);
             if (!QuickBars)
             {
@@ -421,7 +437,16 @@ namespace CoreV2::SettingsExtras
             }
             auto Bar = QuickBars + QuickBarsPrimary;
             auto SlotArray = (FArray*)(Bar + QuickBarSlots);
-            if (!SlotArray->Data || SlotArray->Num <= LastSlot || SlotArray->Num > 16) return;
+            if (!SlotArray->Data || SlotArray->Num <= LastSlot || SlotArray->Num > 16)
+            {
+                if (!bLoggedSlotArray)
+                {
+                    bLoggedSlotArray = true;
+                    Log(L"[Slots] quickbar estranha: data=%p num=%d max=%d (bar=%p)",
+                        (void*)SlotArray->Data, SlotArray->Num, SlotArray->Max, (void*)Bar);
+                }
+                return;
+            }
             bool bFirstLook = (UObj*)Controller != KnownController;
             KnownController = (UObj*)Controller;
             FGuid Now[LastSlot + 1]{};
