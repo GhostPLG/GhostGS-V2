@@ -20,7 +20,6 @@ namespace CoreV2::SettingsTab
         OnInitializeFn OriginalOnInitialize = nullptr;
         bool bBuilt = false;
 
-        // forward (definidas mais abaixo)
         void ApplyResolution();
         void ApplyGraphics();
 
@@ -55,16 +54,45 @@ namespace CoreV2::SettingsTab
 
         void* DataSourceVTables[SettingCount][Settings1241::DataSourceVTableSize]{};
 
+        // Filtro de excecao de verdade: so aqui (na expressao do __except) GetExceptionInformation
+        // vale. Antes eu lia GetExceptionCode dentro do bloco do __except, o que devolvia lixo.
+        int LogCrash(EXCEPTION_POINTERS* E, const char* What)
+        {
+            auto Record = E->ExceptionRecord;
+            auto Address = (uint64_t)Record->ExceptionAddress;
+            HMODULE Module = nullptr;
+            GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                (LPCSTR)Address, &Module);
+            char Path[MAX_PATH] = "?";
+            if (Module) GetModuleFileNameA(Module, Path, MAX_PATH);
+            auto Slash = strrchr(Path, '\\');
+            auto C = E->ContextRecord;
+            Log(L"[Settings] FALHA em %hs: codigo 0x%08X em %hs+0x%llX (endereco 0x%llX)",
+                What, Record->ExceptionCode,
+                Slash ? Slash + 1 : Path,
+                (unsigned long long)(Address - (uint64_t)Module),
+                (unsigned long long)Address);
+            Log(L"[Settings]   rcx=%llX rdx=%llX r8=%llX r9=%llX rax=%llX rbx=%llX",
+                (unsigned long long)C->Rcx, (unsigned long long)C->Rdx, (unsigned long long)C->R8,
+                (unsigned long long)C->R9, (unsigned long long)C->Rax, (unsigned long long)C->Rbx);
+            return EXCEPTION_EXECUTE_HANDLER;
+        }
+
+        void Step(const wchar_t* Text)
+        {
+            Log(L"[Settings] passo: %ls", Text);
+        }
+
         UObj* WorldObject()
         {
             auto Slot = At<UObj**>(Settings1241::GWorldRva);
             return Slot ? *Slot : nullptr;
         }
 
-        float Snap(float Value, float Min, float Max, float Step)
+        float Snap(float Value, float Min, float Max, float Step_)
         {
             Value = Value < Min ? Min : Value > Max ? Max : Value;
-            return Min + roundf((Value - Min) / Step) * Step;
+            return Min + roundf((Value - Min) / Step_) * Step_;
         }
 
         bool* BoolFor(int Id)
@@ -136,7 +164,7 @@ namespace CoreV2::SettingsTab
             case GTextureBlur: S.TextureBlur = (int)Snap(Value, 0, 15, 1); break;
             case GMeshDetail: S.MeshDetail = (int)Snap(Value, 10, 1000, 10); break;
             case GCharacterDetail: S.CharacterDetail = (int)Snap(Value, 0, 4, 1); break;
-            case GShadows: S.ShadowQuality = (int)Snap(Value, 0,6, 1); break;
+            case GShadows: S.ShadowQuality = (int)Snap(Value, 0, 6, 1); break;
             case GEffects: S.EffectsQuality = (int)Snap(Value, 0, 4, 1); break;
             case GFoliage: S.FoliageDensity = (int)Snap(Value, 0, 100, 5); break;
             case GParticles: S.ParticleRate = (int)Snap(Value, 0, 100, 5); break;
@@ -155,7 +183,6 @@ namespace CoreV2::SettingsTab
                 ApplyGraphics();
         }
 
-        // --- data source ---
         bool __fastcall DataSourceResolve(void*, void*) { return true; }
 
         template <int Id>
@@ -219,6 +246,7 @@ namespace CoreV2::SettingsTab
 
         bool EnsureClasses()
         {
+            Step(L"EnsureClasses");
             if (!CollectionClass) CollectionClass = FindClass(L"FortSettingCollection");
             if (!BoolClass) BoolClass = FindClass(L"FortSettingValueDiscreteDynamic_Bool");
             if (!NumberClass) NumberClass = FindClass(L"FortSettingValueDiscreteDynamic_Number");
@@ -228,14 +256,17 @@ namespace CoreV2::SettingsTab
                 Log(L"[Settings] classes de settings nao encontradas (col=%p bool=%p num=%p)", CollectionClass, BoolClass, NumberClass);
                 return false;
             }
+            Log(L"[Settings] classes encontradas: col=%p bool=%p num=%p scalar=%p", CollectionClass, BoolClass, NumberClass, ScalarClass);
             return true;
         }
 
         UObj* NewSetting(UObj* Class)
         {
             using StaticConstructObjectFn = UObj*(*)(UObj*, UObj*, FName, uint32_t, uint32_t, UObj*, bool, void*, bool);
+            Step(L"NewSetting: GetTransientPackage");
             auto Outer = At<UObj*(*)()>(Settings1241::GetTransientPackageRva)();
             if (!Outer) return nullptr;
+            Step(L"NewSetting: StaticConstructObject");
             auto Object = At<StaticConstructObjectFn>(Settings1241::StaticConstructObjectRva)(
                 Class, Outer, FName{}, 0, 0, nullptr, false, nullptr, false);
             if (Object) KeepAlive(Object);
@@ -252,11 +283,13 @@ namespace CoreV2::SettingsTab
 
         void Name(UObj* Setting, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description)
         {
+            Step(L"Name: DevName");
             auto Bytes = (uint8_t*)Setting;
             auto& Dev = *(FStr*)(Bytes + Settings1241::SettingDevName);
             if (Dev.Data) FreeString(Dev);
             Dev = MakeString(DevName);
 
+            Step(L"Name: DisplayName");
             wchar_t Key[96];
             swprintf_s(Key, L"%s_Name", DevName);
             auto Display = Text(DisplayName, Key);
@@ -264,6 +297,7 @@ namespace CoreV2::SettingsTab
 
             if (Description)
             {
+                Step(L"Name: Description");
                 swprintf_s(Key, L"%s_Description", DevName);
                 auto Desc = Text(Description, Key);
                 At<void(*)(void*, FTextBuf*)>(Settings1241::AssignTextRva)(Bytes + Settings1241::SettingDescription, &Desc);
@@ -273,8 +307,10 @@ namespace CoreV2::SettingsTab
 
         void Bind(UObj* Setting, int Id)
         {
+            Step(L"Bind: MakeDataSource");
             auto Source = MakeDataSource(Id);
             if (!Source.Object) return;
+            Step(L"Bind: SetGetter/SetSetter");
             At<void(*)(UObj*, FSharedRef*)>(Settings1241::SetGetterRva)(Setting, &Source);
             At<void(*)(UObj*, FSharedRef*)>(Settings1241::SetSetterRva)(Setting, &Source);
         }
@@ -288,25 +324,30 @@ namespace CoreV2::SettingsTab
 
         void AddBool(UObj* Parent, int Id, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description, bool bDefault)
         {
+            Log(L"[Settings] + bool %ls", DevName);
             auto Setting = NewSetting(BoolClass);
             if (!Setting) return;
             Name(Setting, DevName, DisplayName, Description);
             Bind(Setting, Id);
+            Step(L"AddBool: SetBoolDefault");
             At<void(*)(UObj*, bool)>(Settings1241::SetBoolDefaultRva)(Setting, bDefault);
+            Step(L"AddBool: AddSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
         }
 
         void AddNumber(UObj* Parent, int Id, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description,
-            float Min, float Max, float Step, float Default, const wchar_t* const* Labels = nullptr)
+            float Min, float Max, float Step_, float Default, const wchar_t* const* Labels = nullptr)
         {
+            Log(L"[Settings] + number %ls", DevName);
             auto Setting = NewSetting(NumberClass);
             if (!Setting) return;
             Name(Setting, DevName, DisplayName, Description);
             Bind(Setting, Id);
-            int Count = (int)roundf((Max - Min) / Step) + 1;
+            Step(L"AddNumber: AddOption");
+            int Count = (int)roundf((Max - Min) / Step_) + 1;
             for (int Index = 0; Index < Count; Index++)
             {
-                float Value = Min + Index * Step;
+                float Value = Min + Index * Step_;
                 wchar_t Label[32], Key[96], ValueText[32];
                 if (Labels) wcscpy_s(Label, Labels[Index]);
                 else swprintf_s(Label, L"%g", Value);
@@ -316,10 +357,12 @@ namespace CoreV2::SettingsTab
                 auto OptionText = Text(_wcsdup(Label), _wcsdup(Key));
                 At<void(*)(UObj*, FStr*, FTextBuf*)>(Settings1241::AddOptionRva)(Setting, &OptionValue, &OptionText);
             }
+            Step(L"AddNumber: SetDefaultString");
             wchar_t DefaultText[32];
             swprintf_s(DefaultText, L"%f", (double)Default);
             auto DefaultValue = MakeString(DefaultText);
             At<void(*)(UObj*, FStr*)>(Settings1241::SetDefaultStringRva)(Setting, &DefaultValue);
+            Step(L"AddNumber: AddSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
         }
 
@@ -355,14 +398,16 @@ namespace CoreV2::SettingsTab
         }
 
         UObj* AddScalar(UObj* Parent, int Id, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description,
-            double Min, double Max, double Step, double Default, int Format = 0)
+            double Min, double Max, double Step_, double Default, int Format = 0)
         {
             if (!ScalarClass) return nullptr;
+            Log(L"[Settings] + slider %ls", DevName);
             MakeNumberTexts();
             auto Setting = NewSetting(ScalarClass);
             if (!Setting) return nullptr;
             auto S = (uint8_t*)Setting;
             Name(Setting, DevName, DisplayName, Description);
+            Step(L"AddScalar: MakeDataSource");
             auto Source = MakeDataSource(Id);
             if (!Source.Object) return nullptr;
             for (uint32_t Offset : { Settings1241::ScalarGetter, Settings1241::ScalarSetter })
@@ -377,11 +422,13 @@ namespace CoreV2::SettingsTab
             *(double*)(S + Settings1241::ScalarRange + 8) = Min;
             *(S + Settings1241::ScalarRange + 0x10) = 1;
             *(double*)(S + Settings1241::ScalarRange + 0x18) = Max;
-            *(double*)(S + Settings1241::ScalarStep) = Step;
+            *(double*)(S + Settings1241::ScalarStep) = Step_;
+            Step(L"AddScalar: SetDisplayFormat");
             alignas(16) uint8_t FormatData[0x40];
             memcpy(FormatData, At<void*>(Settings1241::SourceAsIntegerRva), sizeof(FormatData));
             if (Format != 1) *(void**)FormatData = (void*)&FormatWholeNumber;
             At<void(*)(UObj*, void*)>(Settings1241::SetDisplayFormatRva)(Setting, FormatData);
+            Step(L"AddScalar: AddSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
             return Setting;
         }
@@ -481,6 +528,7 @@ namespace CoreV2::SettingsTab
 
         UObj* FindSettingByDevName(UObj* Registry, const wchar_t* DevName)
         {
+            Step(L"FindSettingByDevName");
             auto Dev = MakeString(DevName);
             auto Found = At<UObj*(*)(UObj*, FStr*)>(Settings1241::FindSettingByDevNameRva)(Registry, &Dev);
             FreeString(Dev);
@@ -489,13 +537,22 @@ namespace CoreV2::SettingsTab
 
         void BuildCollection(UObj* Registry, UObj* LocalPlayer)
         {
-            if (!EnsureClasses() || FindSettingByDevName(Registry, TopDevName)) { bBuilt = true; return; }
+            Step(L"BuildCollection: inicio");
+            if (!EnsureClasses()) return;
+            Step(L"BuildCollection: procurando a colecao no registry");
+            if (FindSettingByDevName(Registry, TopDevName)) { bBuilt = true; return; }
+
+            Step(L"BuildCollection: FillVTables");
             FillVTables();
 
+            Step(L"BuildCollection: colecao top");
             auto Top = NewCollection(TopDevName, TopDisplay);
             if (!Top) return;
+
+            Step(L"BuildCollection: Initialize(top)");
             At<void(*)(UObj*, UObj*)>(Settings1241::InitializeRva)(Top, LocalPlayer);
 
+            Step(L"BuildCollection: Resolution");
             auto Screen = NewCollection(L"CoreV2ResolutionCollection", L"Resolution");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Screen);
             AddBool(Screen, CustomResolution, L"CoreV2CustomResolution", L"Custom Resolution",
@@ -507,6 +564,7 @@ namespace CoreV2::SettingsTab
                 L"Vertical resolution used by Custom Resolution. Lower values may improve performance.", 600, 2160, 10, 1080))
                 Log(L"[Settings] no slider for the resolution height");
 
+            Step(L"BuildCollection: View Distance & Detail");
             auto Detail = NewCollection(L"CoreV2GraphicsDetail", L"View Distance & Detail");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Detail);
             if (!AddScalar(Detail, GRenderDistance, L"CoreV2RenderDistance", L"Render Distance",
@@ -525,6 +583,7 @@ namespace CoreV2::SettingsTab
                 L"Adjusts how much grass and foliage is shown. Lower values may improve performance.", 0, 100, 5, 100, 1))
                 AddNumber(Detail, GFoliage, L"CoreV2Foliage", L"Grass and Foliage", nullptr, 0, 100, 25, 100);
 
+            Step(L"BuildCollection: Shadows & Lighting");
             auto Lighting = NewCollection(L"CoreV2GraphicsLighting", L"Shadows & Lighting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Lighting);
             static const wchar_t* ShadowLevels[] = { L"Game", L"Off", L"128 px", L"256 px", L"512 px", L"1024 px", L"2048 px" };
@@ -535,6 +594,7 @@ namespace CoreV2::SettingsTab
             AddBool(Lighting, GFog, L"CoreV2Fog", L"Fog", L"Toggles the fog over the island. Turning this off may improve performance.", true);
             AddBool(Lighting, GReflections, L"CoreV2Reflections", L"Reflections", L"Toggles reflections on water and glass. Turning this off may improve performance.", true);
 
+            Step(L"BuildCollection: Effects & Post Processing");
             auto Effects = NewCollection(L"CoreV2GraphicsEffects", L"Effects & Post Processing");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Effects);
             static const wchar_t* EffectLevels[] = { L"Game", L"Low", L"Medium", L"High", L"Epic" };
@@ -548,6 +608,7 @@ namespace CoreV2::SettingsTab
             AddBool(Effects, GDepthOfField, L"CoreV2DepthOfField", L"Depth of Field", L"Toggles blurring of distant backgrounds.", true);
             AddBool(Effects, GLensFlares, L"CoreV2LensFlares", L"Lens Flares", L"Toggles lens flares from bright light sources.", true);
 
+            Step(L"BuildCollection: Building");
             auto Building = NewCollection(L"CoreV2BuildingCollection", L"Building");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Building);
             AddBool(Building, DisablePreEdits, L"CoreV2DisablePreEdits", L"Disable Pre-Edits",
@@ -555,6 +616,7 @@ namespace CoreV2::SettingsTab
             AddBool(Building, ResetOnRelease, L"CoreV2ResetOnRelease", L"Reset on Release",
                 L"When enabled, building edits are reset when the Reset Building Edit key is released.", false);
 
+            Step(L"BuildCollection: RegisterSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::RegisterSettingRva)(Registry, Top);
             bBuilt = true;
             Log(L"[Settings] colecao CoreV2 registrada no registry");
@@ -567,9 +629,8 @@ namespace CoreV2::SettingsTab
             {
                 BuildCollection(Registry, LocalPlayer);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER)
+            __except (LogCrash(GetExceptionInformation(), "montar a colecao CoreV2"))
             {
-                Log(L"[Settings] excecao ao montar a colecao CoreV2 (codigo 0x%08X)", GetExceptionCode());
             }
         }
 
@@ -577,13 +638,13 @@ namespace CoreV2::SettingsTab
         {
             if (!ClassObject || !ClassObject->VTable)
             {
-                Log(L"[Settings] %S: sem vtable", What);
+                Log(L"[Settings] %hs: sem vtable", What);
                 return false;
             }
             void** VTable = ClassObject->VTable;
             if (VTable[Index] != At<void*>(Settings1241::OnInitializeRva))
             {
-                Log(L"[Settings] %S: vtable nao e a esperada (slot %d = %p, esperado %p)",
+                Log(L"[Settings] %hs: vtable nao e a esperada (slot %d = %p, esperado %p)",
                     What, Index, VTable[Index], At<void*>(Settings1241::OnInitializeRva));
                 return false;
             }
