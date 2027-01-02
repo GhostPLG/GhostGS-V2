@@ -31,6 +31,8 @@ namespace CoreV2::Settings
         // resolvido uma vez por texto (o ponteiro do literal e estavel) para um FName, e a
         // comparacao e so de Index/Number.
         //
+        // O FName do Natives.h (o da engine) e outro tipo, so declarado adiante la; os dois tem o
+        // mesmo layout (Index, Number), entao o ponteiro vai por reinterpret_cast.
         struct FNameCacheEntry
         {
             const wchar_t* Text = nullptr;
@@ -40,6 +42,7 @@ namespace CoreV2::Settings
         constexpr int NameCacheSize = 256;
         FNameCacheEntry NameCache[NameCacheSize];
         int NameCacheCount = 0;
+        bool bWarnedNoConstruct = false;
 
         const FName* CachedName(const wchar_t* Text)
         {
@@ -50,17 +53,18 @@ namespace CoreV2::Settings
             }
             if (NameCacheCount >= NameCacheSize) return nullptr;
 
-            FName Built{};
-            if (Natives::FName_Construct)
+            if (!Natives::FName_Construct)
             {
-                Natives::FName_Construct(&Built, Text, 0 /* FNAME_Add */);
-            }
-            else
-            {
-                // Sem FName_Construct nao da para comparar nomes com seguranca; guarda o vazio.
-                Log(L"[Settings] Natives::FName_Construct ausente, nao consigo comparar nomes");
+                if (!bWarnedNoConstruct)
+                {
+                    bWarnedNoConstruct = true;
+                    Log(L"[Settings] Natives::FName_Construct ausente, nao consigo comparar nomes");
+                }
                 return nullptr;
             }
+
+            FName Built{};
+            Natives::FName_Construct(reinterpret_cast<::FName*>(&Built), Text, 1 /* FNAME_Add */);
 
             auto& Entry = NameCache[NameCacheCount++];
             Entry.Text = Text;
