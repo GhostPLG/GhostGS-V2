@@ -37,7 +37,6 @@ namespace CoreV2::SettingsExtras
         constexpr uint32_t ControllerEditingBuilding = 0x1438;
         constexpr int BlockEditIndex = 0x1A50 / 8;
         constexpr int IsEditingIndex = 0x1958 / 8;
-        constexpr int BuildingResetIndex = 0xC20 / 8;
         constexpr uint64_t ConfirmEditRva = 0x22F4500;
 
         struct FSlotHooks
@@ -68,10 +67,8 @@ namespace CoreV2::SettingsExtras
         };
 
         FSlotHooks BlockEditHooks;
-        FSlotHooks ResetHooks;
 
         using BlockEditFn = bool(__fastcall*)(UObj*, UObj*);
-        using ResetFn = uint64_t(__fastcall*)(UObj*, void*, void*, void*);
 
         bool __fastcall BlockEditHook(UObj* Controller, UObj* Building)
         {
@@ -144,41 +141,6 @@ namespace CoreV2::SettingsExtras
             return (GetAsyncKeyState(Key) & 0x8000) != 0;
         }
 
-        uint64_t __fastcall ResetHook(UObj* Building, void* A, void* B, void* C)
-        {
-            auto Original = (ResetFn)ResetHooks.Original(Building->VTable);
-            uint64_t Result = Original ? Original(Building, A, B, C) : 0;
-            auto& S = CoreV2::CustomSettings::Settings;
-            if (!S.bResetOnRelease || Building != EditingBuilding)
-                return Result;
-            ULONGLONG Now = GetTickCount64();
-            ReadPads();
-            int Key = -1;
-            ULONGLONG Latest = 0;
-            for (int i = 1; i < KeyCount; i++)
-            {
-                if (!IsDown(i)) continue;
-                ULONGLONG PressedAt = KeyDown[i] ? KeyPressedAt[i] : Now;
-                if (Now - PressedAt > (i >= PadFirst ? 1000u : 100u)) continue;
-                if (PressedAt >= Latest)
-                {
-                    Latest = PressedAt;
-                    Key = i;
-                }
-            }
-            if (Key < 0 && Now - EditingSince < 150)
-                return Result;
-            static int Logged = 0;
-            if (Logged < 3)
-            {
-                Logged++;
-                Log(L"[Edit] reset pressed, confirming when key 0x%X is let go (Reset on Release)", Key < 0 ? 0 : Key);
-            }
-            PendingResetKey = Key;
-            PendingResetBuilding = Building;
-            return Result;
-        }
-
         void InstallController(UObj* Controller)
         {
             if (Controller && Controller->VTable &&
@@ -186,6 +148,11 @@ namespace CoreV2::SettingsExtras
                 Log(L"[Edit] watching edit starts (Disable Pre-Edits)");
         }
 
+        // O reset da build e detectado so por polling: a tecla segurada por mais de 150 ms
+        // durante a edicao vira a tecla de reset, e ao soltar confirmamos a edicao. Antes
+        // havia um hook na vtable da peca (indice 0xC20/8) chamando o original com assinatura
+        // suposta; quando o indice nao era o esperado a chamada corrompia estado e o jogo
+        // morria (EXCEPTION_ACCESS_VIOLATION lendo 0xffffffff).
         void ControllerTick(uint8_t* Controller)
         {
             auto Building = *(UObj**)(Controller + ControllerEditingBuilding);
@@ -202,9 +169,12 @@ namespace CoreV2::SettingsExtras
                 if (!Building) EditEndedAt = GetTickCount64();
                 EditingBuilding = Building;
                 EditingSince = GetTickCount64();
-                if (Building && Building->VTable &&
-                    ResetHooks.Hook(Building->VTable, BuildingResetIndex, (void*)&ResetHook))
-                    Log(L"[Edit] watching the reset key on a building type (Reset on Release)");
+                static bool bLoggedWatch = false;
+                if (Building && !bLoggedWatch)
+                {
+                    bLoggedWatch = true;
+                    Log(L"[Edit] watching the reset key while editing (Reset on Release)");
+                }
             }
             if (!Building)
             {
@@ -216,28 +186,58 @@ namespace CoreV2::SettingsExtras
             if (CoreV2::CustomSettings::Settings.bResetOnRelease)
             {
                 ReadPads();
+                int HeldKey = -1;
+                ULONGLONG HeldAt = 0;
                 for (int i = 1; i < KeyCount; i++)
                 {
                     bool bDown = IsDown(i);
                     if (bDown && !KeyDown[i])
                         KeyPressedAt[i] = bEditOpened ? 0 : Now;
                     KeyDown[i] = bDown;
+                    if (!bDown || !KeyPressedAt[i])
+                        continue;
+                    if (Now - KeyPressedAt[i] < 150)
+                        continue;
+                    if (KeyPressedAt[i] >= HeldAt)
+                    {
+                        HeldAt = KeyPressedAt[i];
+                        HeldKey = i;
+                    }
+                }
+                if (HeldKey > 0 && PendingResetKey == 0)
+                {
+                    PendingResetKey = HeldKey;
+                    PendingResetBuilding = Building;
+                    static int Logged = 0;
+                    if (Logged < 3)
+                    {
+                        Logged++;
+                        Log(L"[Edit] reset key held (0x%X), confirming when it is let go (Reset on Release)", HeldKey);
+                    }
                 }
             }
             int Key = PendingResetKey;
             if (Key && !IsDown(Key))
             {
                 PendingResetKey = 0;
-                auto IsEditing = (bool(__fastcall*)(UObj*))((UObj*)Controller)->VTable[IsEditingIndex];
-                bool bConfirm = PendingResetBuilding == Building && IsEditing((UObj*)Controller);
-                static int Logged = 0;
-                if (Logged < 3)
+                __try
                 {
-                    Logged++;
-                    Log(L"[Edit] reset key let go: %ls", bConfirm ? L"confirming the edit" : L"edit already over, nothing to confirm");
+                    auto IsEditing = (bool(__fastcall*)(UObj*))((UObj*)Controller)->VTable[IsEditingIndex];
+                    bool bConfirm = PendingResetBuilding == Building && IsEditing((UObj*)Controller);
+                    static int Logged = 0;
+                    if (Logged < 3)
+                    {
+                        Logged++;
+                        Log(L"[Edit] reset key let go: %ls", bConfirm ? L"confirming the edit" : L"edit already over, nothing to confirm");
+                    }
+                    if (bConfirm)
+                        At<void(__fastcall*)(UObj*)>(ConfirmEditRva)((UObj*)Controller);
                 }
-                if (bConfirm)
-                    At<void(__fastcall*)(UObj*)>(ConfirmEditRva)((UObj*)Controller);
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Log(L"[Edit] falhou ao confirmar a edicao (Reset on Release) - desligando o reset por esta sessao");
+                    CoreV2::CustomSettings::Settings.bResetOnRelease = false;
+                }
             }
         }
 
