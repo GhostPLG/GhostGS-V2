@@ -9,6 +9,7 @@
 #include <cstdint>
 // Necessario para quem usa SettingsEngine.h querer ProcessEventIndex (SettingsTab.cpp).
 #include "../../Core/Public/Natives.h"
+#include "Settings1241.h"
 
 namespace CoreV2::Settings
 {
@@ -60,4 +61,24 @@ namespace CoreV2::Settings
     FName MakeName(const wchar_t* Text);
 
     void Log(const wchar_t* Format, ...);
+
+    namespace Detail
+    {
+        // O Core resolve Natives::ProcessEventIndex por padrao, mas neste client ele ficou -1
+        // (o Finder nao achou o padrao). Sem indice nao da para hookar o ProcessEvent do
+        // UFortOptionsMenu nem chamar UFunction. Aqui cai no slot fixo do 12.41 (UE 4.25: 0x210/8 = 66).
+        struct FProcessEventIndexBootstrap
+        {
+            FProcessEventIndexBootstrap()
+            {
+                if (Natives::ProcessEventIndex < 0)
+                {
+                    Natives::ProcessEventIndex = Settings1241::ProcessEventIndex;
+                    Log(L"[Settings] ProcessEventIndex do Core estava -1; usando o slot fixo %d",
+                        Settings1241::ProcessEventIndex);
+                }
+            }
+        };
+        inline FProcessEventIndexBootstrap gProcessEventIndexBootstrap{};
+    }
 }

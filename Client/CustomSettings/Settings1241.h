@@ -13,6 +13,10 @@ namespace CoreV2::Settings1241
     // --- globais ---
     inline constexpr uint64_t GWorldRva = 0x8158708; // UWorld* (ponteiro na memoria)
 
+    // Slot da vtable de UObject para ProcessEvent (UE 4.25 / 12.41). O Core resolve
+    // Natives::ProcessEventIndex por padrao; quando ele fica -1 (visto neste client) usamos este.
+    inline constexpr int32_t ProcessEventIndex = 0x210 / 8;
+
     // --- registry de settings (UFortGameSettingRegistry) ---
     inline constexpr int OnInitializeIndex = 616 / 8;
     inline constexpr uint64_t OnInitializeRva = 0x4F70B80;
