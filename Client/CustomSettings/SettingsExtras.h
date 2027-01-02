@@ -7,6 +7,12 @@
 //
 // O Tick() precisa rodar no game thread. Ele e chamado pelo tick por frame do
 // SettingsTab (GameThread::Enqueue), com o controller vindo do LocalPlayer.
+//
+// IMPORTANTE: os offsets lidos aqui (0x1168, 0x1438, 0x1498, 0x1700) sao do
+// FortPlayerControllerAthena. No lobby o LocalPlayer aponta para um
+// FortPlayerControllerFrontEnd, cujos campos nesses offsets sao outra coisa: ler
+// isso la (e hookar a vtable dele) corrompia o objeto e derrubava o jogo. Por isso
+// o Tick so roda quando o controller e o do Athena.
 
 #include "SettingsEngine.h"
 #include "Settings1241.h"
@@ -444,17 +450,6 @@ namespace CoreV2::SettingsExtras
 
         void UpdateSlots(uint8_t* Controller)
         {
-            if (!IsAthenaController((UObj*)Controller))
-            {
-                if (!bLoggedNotAthena)
-                {
-                    bLoggedNotAthena = true;
-                    wchar_t Name[256] = L"";
-                    if (((UObj*)Controller)->Class) NameToString(((UObj*)Controller)->Class->Name, Name, _countof(Name));
-                    Log(L"[Slots] controller %p nao e o controller Athena (classe=%ls)", (void*)Controller, Name);
-                }
-                return;
-            }
             auto QuickBars = *(uint8_t**)(Controller + ControllerQuickBars);
             if (!QuickBars)
             {
@@ -531,6 +526,23 @@ namespace CoreV2::SettingsExtras
         if (!S.bDisablePreEdits && !S.bResetOnRelease && !S.bPreferredSlots) return;
         __try
         {
+            // No lobby o LocalPlayer aponta para um FortPlayerControllerFrontEnd. Os offsets
+            // abaixo sao do FortPlayerControllerAthena; le-los no FrontEnd (e hookar a vtable
+            // dele) corrompia o objeto e derrubava o jogo ao abrir a aba.
+            if (!IsAthenaController(Controller))
+            {
+                if (!bLoggedNotAthena)
+                {
+                    bLoggedNotAthena = true;
+                    wchar_t Name[256] = L"";
+                    if (Controller->Class) NameToString(Controller->Class->Name, Name, _countof(Name));
+                    Log(L"[Slots] controller %p nao e o controller Athena (classe=%ls); extras parados", (void*)Controller, Name);
+                }
+                EditingBuilding = nullptr;
+                PendingResetKey = 0;
+                PendingResetBuilding = nullptr;
+                return;
+            }
             if (S.bDisablePreEdits || S.bResetOnRelease)
             {
                 InstallController(Controller);
