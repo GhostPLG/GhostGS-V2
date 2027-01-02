@@ -917,9 +917,6 @@ namespace CoreV2::SettingsTab
 
         bool AddTab(UObj* Menu)
         {
-            // Ja registramos a aba nesta instancia de menu? Nao faz de novo a cada evento.
-            if (Menu == OurMenu && IsAliveAt(Menu, OurMenuIndex, OurMenuSerial)) return true;
-
             if (!EnsureMenuClasses()) return false;
             auto TabList = *(UObj**)((uint8_t*)Menu + Settings1241::MenuTabList);
             auto Switcher = *(UObj**)((uint8_t*)Menu + Settings1241::MenuSwitcher);
@@ -962,7 +959,7 @@ namespace CoreV2::SettingsTab
             });
             if (bOurs)
             {
-                // O menu ja trouxe a aba: guarda o widget atual para o filtro saber que e a nossa.
+                // A aba continua no menu: guarda o widget atual para o filtro saber que e a nossa.
                 if (ExistingContent && ExistingContent != OurContent)
                 {
                     OurContentIndex = ExistingContent->InternalIndex;
@@ -1138,6 +1135,12 @@ namespace CoreV2::SettingsTab
     bool Start()
     {
         if (OriginalOnInitialize) return true;
+
+        // Carrega o que foi salvo em sessões anteriores (antes nao existia chamada de Load).
+        if (CoreV2::CustomSettings::Load())
+            Log(L"[Settings] configuracoes carregadas do disco");
+        else
+            Log(L"[Settings] sem configuracoes salvas, usando os padroes");
 
         auto RegistryClass = FindClass(L"FortGameSettingRegistry");
         if (!RegistryClass)
