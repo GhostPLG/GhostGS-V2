@@ -115,25 +115,6 @@ namespace CoreV2::SettingsTab
             return PatchedShimCount ? OriginalFilters[0] : nullptr;
         }
 
-        // Estados de filtro para os quais a colecao ja foi adicionada (evita adicionar de novo
-        // quando o jogo refaz o filtro; e impede que uma reentrada vire laco).
-        constexpr int MaxFilterStates = 32;
-        void* SeenFilterStates[MaxFilterStates]{};
-        int SeenFilterStateCount = 0;
-
-        bool HasSeenFilterState(void* State)
-        {
-            for (int i = 0; i < SeenFilterStateCount; ++i)
-                if (SeenFilterStates[i] == State) return true;
-            return false;
-        }
-
-        void RememberFilterState(void* State)
-        {
-            if (SeenFilterStateCount >= MaxFilterStates) return;
-            SeenFilterStates[SeenFilterStateCount++] = State;
-        }
-
         bool GiveUp() { bGaveUp = true; return true; }
 
         // ------------------------------------------------------------------
@@ -849,8 +830,9 @@ namespace CoreV2::SettingsTab
         }
 
         // A pagina da aba CoreV2: NAO chama o filtro original (ele preencheria a pagina com a
-        // colecao da aba de Video). Adiciona so a colecao CoreV2 ao filtro. Reentrada e o mesmo
-        // estado de filtro sao ignorados.
+        // colecao da aba de Video). Adiciona a colecao CoreV2 ao filtro. Sem dedupe por ponteiro:
+        // o FilterState e realocado no mesmo endereco a cada abertura do menu, entao marcar o
+        // endereco fazia a colecao deixar de ser adicionada da segunda abertura em diante.
         void __fastcall FilterHook(UObj* Tab, void* FilterState)
         {
             auto TabVTable = Tab ? Tab->VTable : nullptr;
@@ -876,15 +858,10 @@ namespace CoreV2::SettingsTab
                 {
                     Log(L"[Settings] a aba CoreV2 abriu mas a colecao nao esta no registry (registry %p)", Registry);
                 }
-                else if (HasSeenFilterState(FilterState))
-                {
-                    Log(L"[Settings] FilterHook: estado %p ja tinha a colecao, nada a fazer", FilterState);
-                }
                 else
                 {
                     Log(L"[Settings] FilterHook: adicionando a colecao (%p) ao filtro", (void*)Collection);
                     At<void(*)(void*, UObj*)>(Settings1241::AddToFilterRva)(FilterState, Collection);
-                    RememberFilterState(FilterState);
                     Log(L"[Settings] FilterHook: colecao adicionada ao filtro");
                 }
                 ApplyAll();
