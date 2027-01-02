@@ -16,8 +16,12 @@ namespace CoreV2::SettingsTab
     namespace
     {
         using OnInitializeFn = void(__fastcall*)(UObj*, UObj*);
+        using MenuEventFn = void(__fastcall*)(UObj*, UObj*, void*);
+        using FilterFn = void(__fastcall*)(UObj*, void*);
 
         OnInitializeFn OriginalOnInitialize = nullptr;
+        MenuEventFn OriginalMenuProcessEvent = nullptr;
+        FilterFn OriginalFilter = nullptr;
         bool bBuilt = false;
 
         void ApplyResolution();
@@ -25,6 +29,13 @@ namespace CoreV2::SettingsTab
 
         constexpr const wchar_t* TopDevName = L"CoreV2Collection";
         constexpr const wchar_t* TopDisplay = L"CoreV2";
+        constexpr const wchar_t* TabLabel = L"CoreV2";
+        constexpr const wchar_t* TabDevName = L"CoreV2Tab";
+
+        // Offsets do menu/abas (12.41), nao incluidos em Settings1241.h
+        constexpr uint32_t TabListRegistered = 0x2B8;
+        constexpr uint32_t RegisteredElementSize = 0x28;
+        constexpr uint32_t TabLabelSize2 = 0xA0; // = LabelInfoSize
 
         struct FTextBuf { uint8_t Bytes[0x20]{}; };
         struct FTArray { void* Data; int32_t Num; int32_t Max; };
@@ -45,17 +56,42 @@ namespace CoreV2::SettingsTab
         constexpr float MinResolutionWidth = 640.f, MaxResolutionWidth = 3840.f;
         constexpr int MaxFormattedNumber = 4095;
 
+        // classes
         UObj* CollectionClass = nullptr;
         UObj* BoolClass = nullptr;
         UObj* NumberClass = nullptr;
         UObj* ScalarClass = nullptr;
         UObj* ConsoleLibrary = nullptr;
         UObj* ConsoleFunction = nullptr;
+        UObj* OptionsMenuClass = nullptr;
+        UObj* ShimClass = nullptr;
+        UObj* WidgetLibrary = nullptr;
+        UObj* CreateWidgetFunc = nullptr;
+        UObj* AddChildFunc = nullptr;
+        UObj* HasChildFunc = nullptr;
+        UObj* RegisterFortTabFunc = nullptr;
 
         void* DataSourceVTables[SettingCount][Settings1241::DataSourceVTableSize]{};
 
-        // Filtro de excecao de verdade: so aqui (na expressao do __except) GetExceptionInformation
-        // vale. Antes eu lia GetExceptionCode dentro do bloco do __except, o que devolvia lixo.
+        // estado da aba
+        void** PatchedShimVTable = nullptr;
+        volatile bool bAddingTab = false;
+        bool bInMenuHook = false;
+        FName TabName{};
+        UObj* volatile OurContent = nullptr;
+        volatile int32_t OurContentIndex = 0, OurContentSerial = 0;
+        UObj* volatile OurMenu = nullptr;
+        volatile int32_t OurMenuIndex = 0, OurMenuSerial = 0;
+        UObj* HandledMenu = nullptr;
+        int32_t HandledMenuSerial = 0;
+        bool bGaveUp = false;
+        UObj* LastLoggedMenu = nullptr;
+
+        bool GiveUp() { bGaveUp = true; return true; }
+
+        // ------------------------------------------------------------------
+        // Filtro de excecao de verdade (so na expressao do __except).
+        // ------------------------------------------------------------------
         int LogCrash(EXCEPTION_POINTERS* E, const char* What)
         {
             auto Record = E->ExceptionRecord;
@@ -78,15 +114,27 @@ namespace CoreV2::SettingsTab
             return EXCEPTION_EXECUTE_HANDLER;
         }
 
-        void Step(const wchar_t* Text)
-        {
-            Log(L"[Settings] passo: %ls", Text);
-        }
+        void Step(const wchar_t* Text) { Log(L"[Settings] passo: %ls", Text); }
 
         UObj* WorldObject()
         {
             auto Slot = At<UObj**>(Settings1241::GWorldRva);
             return Slot ? *Slot : nullptr;
+        }
+
+        UObj* LocalPlayerObject()
+        {
+            auto World = WorldObject();
+            if (!World) return nullptr;
+            auto GameInstance = *(UObj**)((uint8_t*)World + 0x188);
+            if (!GameInstance) return nullptr;
+            auto& Players = *(FTArray*)((uint8_t*)GameInstance + 0x38);
+            return (Players.Num > 0 && Players.Data) ? *(UObj**)Players.Data : nullptr;
+        }
+
+        bool IsAliveAt(UObj* Object, int32_t Index, int32_t Serial)
+        {
+            return Object && ObjectAt(Index) == Object && SerialAt(Index) == Serial;
         }
 
         float Snap(float Value, float Min, float Max, float Step_)
@@ -246,7 +294,6 @@ namespace CoreV2::SettingsTab
 
         bool EnsureClasses()
         {
-            Step(L"EnsureClasses");
             if (!CollectionClass) CollectionClass = FindClass(L"FortSettingCollection");
             if (!BoolClass) BoolClass = FindClass(L"FortSettingValueDiscreteDynamic_Bool");
             if (!NumberClass) NumberClass = FindClass(L"FortSettingValueDiscreteDynamic_Number");
@@ -256,17 +303,43 @@ namespace CoreV2::SettingsTab
                 Log(L"[Settings] classes de settings nao encontradas (col=%p bool=%p num=%p)", CollectionClass, BoolClass, NumberClass);
                 return false;
             }
-            Log(L"[Settings] classes encontradas: col=%p bool=%p num=%p scalar=%p", CollectionClass, BoolClass, NumberClass, ScalarClass);
             return true;
+        }
+
+        bool EnsureMenuClasses()
+        {
+            if (!OptionsMenuClass) OptionsMenuClass = FindClass(L"FortOptionsMenu");
+            if (!ShimClass) ShimClass = FindClass(L"FortOptionsTab_NewSystemShim");
+            if (!WidgetLibrary) WidgetLibrary = FindObject(L"Default__WidgetBlueprintLibrary");
+            if (!CreateWidgetFunc) CreateWidgetFunc = FindFunction(L"Create", L"WidgetBlueprintLibrary");
+            if (!AddChildFunc) AddChildFunc = FindFunction(L"AddChild", L"PanelWidget");
+            if (!HasChildFunc) HasChildFunc = FindFunction(L"HasChild", L"PanelWidget");
+            if (!RegisterFortTabFunc) RegisterFortTabFunc = FindFunction(L"RegisterFortTab", L"FortTabListWidgetBase");
+            if (!OptionsMenuClass || !ShimClass || !WidgetLibrary || !CreateWidgetFunc || !AddChildFunc ||
+                !HasChildFunc || !RegisterFortTabFunc)
+            {
+                Log(L"[Settings] classes do menu faltando (menu=%p shim=%p lib=%p create=%p add=%p has=%p tab=%p)",
+                    OptionsMenuClass, ShimClass, WidgetLibrary, CreateWidgetFunc, AddChildFunc, HasChildFunc, RegisterFortTabFunc);
+                return false;
+            }
+            return true;
+        }
+
+        UObj* ClassDefaultObjectOf(UObj* Class)
+        {
+            if (!Class) return nullptr;
+            wchar_t Name[256];
+            NameToString(Class->Name, Name, _countof(Name));
+            wchar_t Full[300];
+            swprintf_s(Full, L"Default__%s", Name);
+            return FindObject(Full);
         }
 
         UObj* NewSetting(UObj* Class)
         {
             using StaticConstructObjectFn = UObj*(*)(UObj*, UObj*, FName, uint32_t, uint32_t, UObj*, bool, void*, bool);
-            Step(L"NewSetting: GetTransientPackage");
             auto Outer = At<UObj*(*)()>(Settings1241::GetTransientPackageRva)();
             if (!Outer) return nullptr;
-            Step(L"NewSetting: StaticConstructObject");
             auto Object = At<StaticConstructObjectFn>(Settings1241::StaticConstructObjectRva)(
                 Class, Outer, FName{}, 0, 0, nullptr, false, nullptr, false);
             if (Object) KeepAlive(Object);
@@ -283,13 +356,11 @@ namespace CoreV2::SettingsTab
 
         void Name(UObj* Setting, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description)
         {
-            Step(L"Name: DevName");
             auto Bytes = (uint8_t*)Setting;
             auto& Dev = *(FStr*)(Bytes + Settings1241::SettingDevName);
             if (Dev.Data) FreeString(Dev);
             Dev = MakeString(DevName);
 
-            Step(L"Name: DisplayName");
             wchar_t Key[96];
             swprintf_s(Key, L"%s_Name", DevName);
             auto Display = Text(DisplayName, Key);
@@ -297,7 +368,6 @@ namespace CoreV2::SettingsTab
 
             if (Description)
             {
-                Step(L"Name: Description");
                 swprintf_s(Key, L"%s_Description", DevName);
                 auto Desc = Text(Description, Key);
                 At<void(*)(void*, FTextBuf*)>(Settings1241::AssignTextRva)(Bytes + Settings1241::SettingDescription, &Desc);
@@ -307,10 +377,8 @@ namespace CoreV2::SettingsTab
 
         void Bind(UObj* Setting, int Id)
         {
-            Step(L"Bind: MakeDataSource");
             auto Source = MakeDataSource(Id);
             if (!Source.Object) return;
-            Step(L"Bind: SetGetter/SetSetter");
             At<void(*)(UObj*, FSharedRef*)>(Settings1241::SetGetterRva)(Setting, &Source);
             At<void(*)(UObj*, FSharedRef*)>(Settings1241::SetSetterRva)(Setting, &Source);
         }
@@ -324,26 +392,21 @@ namespace CoreV2::SettingsTab
 
         void AddBool(UObj* Parent, int Id, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description, bool bDefault)
         {
-            Log(L"[Settings] + bool %ls", DevName);
             auto Setting = NewSetting(BoolClass);
             if (!Setting) return;
             Name(Setting, DevName, DisplayName, Description);
             Bind(Setting, Id);
-            Step(L"AddBool: SetBoolDefault");
             At<void(*)(UObj*, bool)>(Settings1241::SetBoolDefaultRva)(Setting, bDefault);
-            Step(L"AddBool: AddSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
         }
 
         void AddNumber(UObj* Parent, int Id, const wchar_t* DevName, const wchar_t* DisplayName, const wchar_t* Description,
             float Min, float Max, float Step_, float Default, const wchar_t* const* Labels = nullptr)
         {
-            Log(L"[Settings] + number %ls", DevName);
             auto Setting = NewSetting(NumberClass);
             if (!Setting) return;
             Name(Setting, DevName, DisplayName, Description);
             Bind(Setting, Id);
-            Step(L"AddNumber: AddOption");
             int Count = (int)roundf((Max - Min) / Step_) + 1;
             for (int Index = 0; Index < Count; Index++)
             {
@@ -357,12 +420,10 @@ namespace CoreV2::SettingsTab
                 auto OptionText = Text(_wcsdup(Label), _wcsdup(Key));
                 At<void(*)(UObj*, FStr*, FTextBuf*)>(Settings1241::AddOptionRva)(Setting, &OptionValue, &OptionText);
             }
-            Step(L"AddNumber: SetDefaultString");
             wchar_t DefaultText[32];
             swprintf_s(DefaultText, L"%f", (double)Default);
             auto DefaultValue = MakeString(DefaultText);
             At<void(*)(UObj*, FStr*)>(Settings1241::SetDefaultStringRva)(Setting, &DefaultValue);
-            Step(L"AddNumber: AddSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
         }
 
@@ -401,13 +462,11 @@ namespace CoreV2::SettingsTab
             double Min, double Max, double Step_, double Default, int Format = 0)
         {
             if (!ScalarClass) return nullptr;
-            Log(L"[Settings] + slider %ls", DevName);
             MakeNumberTexts();
             auto Setting = NewSetting(ScalarClass);
             if (!Setting) return nullptr;
             auto S = (uint8_t*)Setting;
             Name(Setting, DevName, DisplayName, Description);
-            Step(L"AddScalar: MakeDataSource");
             auto Source = MakeDataSource(Id);
             if (!Source.Object) return nullptr;
             for (uint32_t Offset : { Settings1241::ScalarGetter, Settings1241::ScalarSetter })
@@ -423,12 +482,10 @@ namespace CoreV2::SettingsTab
             *(S + Settings1241::ScalarRange + 0x10) = 1;
             *(double*)(S + Settings1241::ScalarRange + 0x18) = Max;
             *(double*)(S + Settings1241::ScalarStep) = Step_;
-            Step(L"AddScalar: SetDisplayFormat");
             alignas(16) uint8_t FormatData[0x40];
             memcpy(FormatData, At<void*>(Settings1241::SourceAsIntegerRva), sizeof(FormatData));
             if (Format != 1) *(void**)FormatData = (void*)&FormatWholeNumber;
             At<void(*)(UObj*, void*)>(Settings1241::SetDisplayFormatRva)(Setting, FormatData);
-            Step(L"AddScalar: AddSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
             return Setting;
         }
@@ -446,10 +503,8 @@ namespace CoreV2::SettingsTab
             struct { UObj* WorldContextObject; FStr Command; UObj* SpecificPlayer; } Params{};
             Params.WorldContextObject = WorldObject();
             Params.Command = MakeString(Command);
-            Params.SpecificPlayer = nullptr;
             ProcessEvent(ConsoleLibrary, ConsoleFunction, &Params);
             FreeString(Params.Command);
-            Log(L"[Settings] %ls", Command);
         }
 
         int LastScreenPercentage = -1;
@@ -523,12 +578,10 @@ namespace CoreV2::SettingsTab
             bool Touched[QualityGroupCount]{};
             int Count = GraphicsCommands(Commands, Touched, false);
             for (int i = 0; i < Count; i++) RunConsoleCommand(Commands[i].Text);
-            if (Count) Log(L"[Settings] graphics: %d console settings", Count);
         }
 
         UObj* FindSettingByDevName(UObj* Registry, const wchar_t* DevName)
         {
-            Step(L"FindSettingByDevName");
             auto Dev = MakeString(DevName);
             auto Found = At<UObj*(*)(UObj*, FStr*)>(Settings1241::FindSettingByDevNameRva)(Registry, &Dev);
             FreeString(Dev);
@@ -537,34 +590,23 @@ namespace CoreV2::SettingsTab
 
         void BuildCollection(UObj* Registry, UObj* LocalPlayer)
         {
-            Step(L"BuildCollection: inicio");
             if (!EnsureClasses()) return;
-            Step(L"BuildCollection: procurando a colecao no registry");
             if (FindSettingByDevName(Registry, TopDevName)) { bBuilt = true; return; }
-
-            Step(L"BuildCollection: FillVTables");
             FillVTables();
 
-            Step(L"BuildCollection: colecao top");
             auto Top = NewCollection(TopDevName, TopDisplay);
             if (!Top) return;
-
-            Step(L"BuildCollection: Initialize(top)");
             At<void(*)(UObj*, UObj*)>(Settings1241::InitializeRva)(Top, LocalPlayer);
 
-            Step(L"BuildCollection: Resolution");
             auto Screen = NewCollection(L"CoreV2ResolutionCollection", L"Resolution");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Screen);
             AddBool(Screen, CustomResolution, L"CoreV2CustomResolution", L"Custom Resolution",
                 L"Renders the game at the resolution below and stretches it to fill your screen. Your monitor's resolution is not changed.", false);
-            if (!AddScalar(Screen, ResolutionWidth, L"CoreV2ResolutionWidth", L"Width",
-                L"Horizontal resolution used by Custom Resolution. Values lower than your screen's width stretch the image wider.", 640, 3840, 10, 1440))
-                Log(L"[Settings] no slider for the resolution width");
-            if (!AddScalar(Screen, ResolutionHeight, L"CoreV2ResolutionHeight", L"Height",
-                L"Vertical resolution used by Custom Resolution. Lower values may improve performance.", 600, 2160, 10, 1080))
-                Log(L"[Settings] no slider for the resolution height");
+            AddScalar(Screen, ResolutionWidth, L"CoreV2ResolutionWidth", L"Width",
+                L"Horizontal resolution used by Custom Resolution. Values lower than your screen's width stretch the image wider.", 640, 3840, 10, 1440);
+            AddScalar(Screen, ResolutionHeight, L"CoreV2ResolutionHeight", L"Height",
+                L"Vertical resolution used by Custom Resolution. Lower values may improve performance.", 600, 2160, 10, 1080);
 
-            Step(L"BuildCollection: View Distance & Detail");
             auto Detail = NewCollection(L"CoreV2GraphicsDetail", L"View Distance & Detail");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Detail);
             if (!AddScalar(Detail, GRenderDistance, L"CoreV2RenderDistance", L"Render Distance",
@@ -583,7 +625,6 @@ namespace CoreV2::SettingsTab
                 L"Adjusts how much grass and foliage is shown. Lower values may improve performance.", 0, 100, 5, 100, 1))
                 AddNumber(Detail, GFoliage, L"CoreV2Foliage", L"Grass and Foliage", nullptr, 0, 100, 25, 100);
 
-            Step(L"BuildCollection: Shadows & Lighting");
             auto Lighting = NewCollection(L"CoreV2GraphicsLighting", L"Shadows & Lighting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Lighting);
             static const wchar_t* ShadowLevels[] = { L"Game", L"Off", L"128 px", L"256 px", L"512 px", L"1024 px", L"2048 px" };
@@ -594,7 +635,6 @@ namespace CoreV2::SettingsTab
             AddBool(Lighting, GFog, L"CoreV2Fog", L"Fog", L"Toggles the fog over the island. Turning this off may improve performance.", true);
             AddBool(Lighting, GReflections, L"CoreV2Reflections", L"Reflections", L"Toggles reflections on water and glass. Turning this off may improve performance.", true);
 
-            Step(L"BuildCollection: Effects & Post Processing");
             auto Effects = NewCollection(L"CoreV2GraphicsEffects", L"Effects & Post Processing");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Effects);
             static const wchar_t* EffectLevels[] = { L"Game", L"Low", L"Medium", L"High", L"Epic" };
@@ -608,7 +648,6 @@ namespace CoreV2::SettingsTab
             AddBool(Effects, GDepthOfField, L"CoreV2DepthOfField", L"Depth of Field", L"Toggles blurring of distant backgrounds.", true);
             AddBool(Effects, GLensFlares, L"CoreV2LensFlares", L"Lens Flares", L"Toggles lens flares from bright light sources.", true);
 
-            Step(L"BuildCollection: Building");
             auto Building = NewCollection(L"CoreV2BuildingCollection", L"Building");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Building);
             AddBool(Building, DisablePreEdits, L"CoreV2DisablePreEdits", L"Disable Pre-Edits",
@@ -616,10 +655,232 @@ namespace CoreV2::SettingsTab
             AddBool(Building, ResetOnRelease, L"CoreV2ResetOnRelease", L"Reset on Release",
                 L"When enabled, building edits are reset when the Reset Building Edit key is released.", false);
 
-            Step(L"BuildCollection: RegisterSetting");
             At<void(*)(UObj*, UObj*)>(Settings1241::RegisterSettingRva)(Registry, Top);
             bBuilt = true;
             Log(L"[Settings] colecao CoreV2 registrada no registry");
+        }
+
+        // ------------------------------------------------------------------
+        // A aba
+        // ------------------------------------------------------------------
+        bool IsShimInstance(UObj* Object)
+        {
+            return Object && Object->VTable &&
+                Object->VTable[Settings1241::ShimCheckIndex] == At<void*>(Settings1241::ShimCheckRva);
+        }
+
+        bool IsOptionsMenu(UObj* Object)
+        {
+            if (!Object) return false;
+            if (OptionsMenuClass && Object->Class == OptionsMenuClass) return true;
+            return Object->Class && NameIs(Object->Class->Name, L"OptionsMenu_C");
+        }
+
+        bool IsOurWidget(UObj* Tab)
+        {
+            return bAddingTab || (Tab == OurContent && IsAliveAt(Tab, OurContentIndex, OurContentSerial));
+        }
+
+        void __fastcall FilterHook(UObj* Tab, void* FilterState)
+        {
+            if (!IsOurWidget(Tab))
+            {
+                if (OriginalFilter) OriginalFilter(Tab, FilterState);
+                return;
+            }
+            __try
+            {
+                auto Registry = *(UObj**)((uint8_t*)Tab + Settings1241::ShimRegistry);
+                auto Collection = Registry ? FindSettingByDevName(Registry, TopDevName) : nullptr;
+                if (!Collection && Registry)
+                {
+                    BuildCollection(Registry, LocalPlayerObject());
+                    Collection = FindSettingByDevName(Registry, TopDevName);
+                }
+                if (Collection)
+                    At<void(*)(void*, UObj*)>(Settings1241::AddToFilterRva)(FilterState, Collection);
+                else
+                    Log(L"[Settings] a aba CoreV2 abriu mas a colecao nao esta no registry (registry %p)", Registry);
+            }
+            __except (LogCrash(GetExceptionInformation(), "mostrar a aba CoreV2"))
+            {
+            }
+        }
+
+        bool PatchShim(UObj* TabClass)
+        {
+            if (PatchedShimVTable) return true;
+            auto Default = ClassDefaultObjectOf(TabClass);
+            if (!Default) return false;
+            void** VTable = Default->VTable;
+            if (VTable[Settings1241::ShimCheckIndex] != At<void*>(Settings1241::ShimCheckRva))
+            {
+                Log(L"[Settings] a vtable da aba emprestada nao e a esperada, sem aba CoreV2");
+                return false;
+            }
+            OriginalFilter = (FilterFn)VTable[Settings1241::ShimFilterIndex];
+            DWORD OldProtect;
+            VirtualProtect(&VTable[Settings1241::ShimFilterIndex], sizeof(void*), PAGE_READWRITE, &OldProtect);
+            VTable[Settings1241::ShimFilterIndex] = (void*)&FilterHook;
+            VirtualProtect(&VTable[Settings1241::ShimFilterIndex], sizeof(void*), PAGE_EXECUTE_READ, &OldProtect);
+            PatchedShimVTable = VTable;
+            Log(L"[Settings] shim da aba patchado");
+            return true;
+        }
+
+        template <typename F>
+        void ForEachRegisteredTab(UObj* TabList, F&& Visit)
+        {
+            auto Map = (uint8_t*)TabList + TabListRegistered;
+            auto& Elements = *(FTArray*)Map;
+            auto Secondary = *(uint32_t**)(Map + 0x20);
+            auto Bits = Secondary ? Secondary : (uint32_t*)(Map + 0x10);
+            int32_t NumBits = *(int32_t*)(Map + 0x28);
+            for (int32_t i = 0; i < Elements.Num && i < NumBits; i++)
+            {
+                if (!(Bits[i / 32] & (1u << (i % 32))))
+                    continue;
+                auto Element = (uint8_t*)Elements.Data + i * RegisteredElementSize;
+                Visit(*(FName*)Element, *(UObj**)(Element + 0x10), *(UObj**)(Element + 0x18));
+            }
+        }
+
+        bool AddTab(UObj* Menu)
+        {
+            if (!EnsureMenuClasses()) return false;
+            auto TabList = *(UObj**)((uint8_t*)Menu + Settings1241::MenuTabList);
+            auto Switcher = *(UObj**)((uint8_t*)Menu + Settings1241::MenuSwitcher);
+            if (!TabList || !Switcher)
+            {
+                if (Menu != LastLoggedMenu)
+                    Log(L"[Settings] menu %p sem tab list (%p) ou switcher (%p) ainda", Menu, TabList, Switcher);
+                LastLoggedMenu = Menu;
+                return false;
+            }
+            auto& Infos = *(FTArray*)((uint8_t*)TabList + Settings1241::TabListPreregistered);
+            UObj* ContentClass = nullptr;
+            UObj* ButtonType = nullptr;
+            const uint8_t* BorrowedLabel = nullptr;
+            for (int32_t i = 0; Infos.Data && i < Infos.Num && !ContentClass; i++)
+            {
+                auto Info = (uint8_t*)Infos.Data + i * Settings1241::TabInfoSize;
+                auto Content = *(UObj**)(Info + Settings1241::TabInfoCreatedContent);
+                if (Content && IsShimInstance(Content) && *(UObj**)(Info + Settings1241::TabInfoButtonType))
+                {
+                    ContentClass = Content->Class;
+                    ButtonType = *(UObj**)(Info + Settings1241::TabInfoButtonType);
+                    BorrowedLabel = Info + Settings1241::TabInfoLabel;
+                }
+            }
+            int32_t Registered = 0;
+            bool bOurs = false;
+            ForEachRegisteredTab(TabList, [&](FName Key, UObj* Button, UObj* Content)
+            {
+                Registered++;
+                bOurs |= Key.Index == TabName.Index && Key.Number == TabName.Number;
+                if (!ContentClass && Button && Content && IsShimInstance(Content))
+                {
+                    ContentClass = Content->Class;
+                    ButtonType = Button->Class;
+                }
+            });
+            if (bOurs) return true;
+            if (Menu != LastLoggedMenu)
+            {
+                Log(L"[Settings] menu %p: %d abas preregistradas, %d registradas, classe da aba para emprestar: %ls",
+                    Menu, Infos.Num, Registered, ContentClass ? L"sim" : L"ainda nao");
+                LastLoggedMenu = Menu;
+            }
+            if (Registered == 0 || !ContentClass) return false;
+            if (!PatchShim(ContentClass)) return GiveUp();
+
+            auto Player = LocalPlayerObject();
+            auto OwningPlayer = Player ? *(UObj**)((uint8_t*)Player + 0x30) : nullptr;
+
+            UObj* Content = nullptr;
+            if (OurMenu == Menu && IsAliveAt(Menu, OurMenuIndex, OurMenuSerial) && OurContent &&
+                IsAliveAt(OurContent, OurContentIndex, OurContentSerial))
+                Content = OurContent;
+            else
+            {
+                struct { UObj* WorldContextObject; UObj* WidgetType; UObj* OwningPlayer; UObj* ReturnValue; } Create{};
+                Create.WorldContextObject = Menu;
+                Create.WidgetType = ContentClass;
+                Create.OwningPlayer = OwningPlayer;
+                bAddingTab = true;
+                ProcessEvent(WidgetLibrary, CreateWidgetFunc, &Create);
+                bAddingTab = false;
+                Content = Create.ReturnValue;
+                if (!Content)
+                {
+                    Log(L"[Settings] nao consegui criar a pagina da aba CoreV2");
+                    return GiveUp();
+                }
+                OurContentIndex = Content->InternalIndex;
+                OurContentSerial = SerialAt(Content->InternalIndex);
+                OurContent = Content;
+            }
+            struct { UObj* Content; bool ReturnValue; } Has{ Content, false };
+            ProcessEvent(Switcher, HasChildFunc, &Has);
+            if (!Has.ReturnValue)
+            {
+                struct { UObj* Content; UObj* ReturnValue; } Add{ Content, nullptr };
+                ProcessEvent(Switcher, AddChildFunc, &Add);
+            }
+
+            struct FRegisterParams
+            {
+                FName TabNameID;
+                UObj* TabButtonType;
+                uint8_t LabelInfo[Settings1241::LabelInfoSize];
+                UObj* ContentWidget;
+                bool ReturnValue;
+                uint8_t Pad[7];
+            };
+            static_assert(offsetof(FRegisterParams, LabelInfo) == 0x10 &&
+                offsetof(FRegisterParams, ContentWidget) == 0xB0 && sizeof(FRegisterParams) == 0xC0);
+
+            FRegisterParams Params{};
+            Params.TabNameID = TabName;
+            Params.TabButtonType = ButtonType;
+            if (BorrowedLabel) memcpy(Params.LabelInfo, BorrowedLabel, Settings1241::LabelInfoSize);
+            *(FTextBuf*)Params.LabelInfo = Text(TabLabel, L"CoreV2Tab_Name");
+            Params.ContentWidget = Content;
+            ProcessEvent(TabList, RegisterFortTabFunc, &Params);
+            OurMenuIndex = Menu->InternalIndex;
+            OurMenuSerial = SerialAt(Menu->InternalIndex);
+            OurMenu = Menu;
+            Log(L"[Settings] aba CoreV2 adicionada (registrada: %d)", Params.ReturnValue ? 1 : 0);
+            return true;
+        }
+
+        bool SafeAddTab(UObj* Menu)
+        {
+            __try { return AddTab(Menu); }
+            __except (LogCrash(GetExceptionInformation(), "adicionar a aba CoreV2"))
+            {
+                bAddingTab = false;
+                return GiveUp();
+            }
+        }
+
+        void __fastcall MenuProcessEventHook(UObj* Object, UObj* Function, void* Params)
+        {
+            if (OriginalMenuProcessEvent) OriginalMenuProcessEvent(Object, Function, Params);
+            if (bAddingTab || bInMenuHook || !IsOptionsMenu(Object)) return;
+            bInMenuHook = true;
+            if (!(Object == HandledMenu && SerialAt(Object->InternalIndex) == HandledMenuSerial))
+            {
+                if (TabName.Index == 0) TabName = MakeName(TabDevName);
+                bGaveUp = false;
+                SafeAddTab(Object);
+                if (bGaveUp)
+                {
+                    HandledMenu = Object;
+                    HandledMenuSerial = SerialAt(Object->InternalIndex);
+                }
+            }
+            bInMenuHook = false;
         }
 
         void __fastcall OnInitializeHook(UObj* Registry, UObj* LocalPlayer)
@@ -634,7 +895,7 @@ namespace CoreV2::SettingsTab
             }
         }
 
-        bool PatchVTable(UObj* ClassObject, int Index, void* Hook, void** Original, const char* What)
+        bool PatchSlot(UObj* ClassObject, int Index, void* Expected, void* Hook, void** Original, const char* What)
         {
             if (!ClassObject || !ClassObject->VTable)
             {
@@ -642,10 +903,10 @@ namespace CoreV2::SettingsTab
                 return false;
             }
             void** VTable = ClassObject->VTable;
-            if (VTable[Index] != At<void*>(Settings1241::OnInitializeRva))
+            if (Expected && VTable[Index] != Expected)
             {
                 Log(L"[Settings] %hs: vtable nao e a esperada (slot %d = %p, esperado %p)",
-                    What, Index, VTable[Index], At<void*>(Settings1241::OnInitializeRva));
+                    What, Index, (void*)VTable[Index], Expected);
                 return false;
             }
             *Original = VTable[Index];
@@ -667,21 +928,33 @@ namespace CoreV2::SettingsTab
             Log(L"[Settings] classe FortGameSettingRegistry nao encontrada");
             return false;
         }
-
         auto Default = FindObject(L"Default__FortGameSettingRegistry");
         if (!Default)
         {
             Log(L"[Settings] CDO do FortGameSettingRegistry nao encontrado");
             return false;
         }
-
-        if (!PatchVTable(Default, Settings1241::OnInitializeIndex,
-                reinterpret_cast<void*>(&OnInitializeHook),
-                reinterpret_cast<void**>(&OriginalOnInitialize),
+        if (!PatchSlot(Default, Settings1241::OnInitializeIndex, At<void*>(Settings1241::OnInitializeRva),
+                reinterpret_cast<void*>(&OnInitializeHook), reinterpret_cast<void**>(&OriginalOnInitialize),
                 "settings registry"))
             return false;
-
         Log(L"[Settings] hook do registry instalado (slot %d)", Settings1241::OnInitializeIndex);
+
+        if (EnsureMenuClasses())
+        {
+            auto MenuDefault = ClassDefaultObjectOf(OptionsMenuClass);
+            if (MenuDefault && Natives::ProcessEventIndex >= 0 &&
+                PatchSlot(MenuDefault, Natives::ProcessEventIndex, nullptr,
+                    reinterpret_cast<void*>(&MenuProcessEventHook),
+                    reinterpret_cast<void**>(&OriginalMenuProcessEvent), "options menu"))
+            {
+                Log(L"[Settings] hook do menu instalado (slot %d)", Natives::ProcessEventIndex);
+            }
+            else
+            {
+                Log(L"[Settings] nao consegui hookar o OptionsMenu (cdo=%p index=%d)", MenuDefault, Natives::ProcessEventIndex);
+            }
+        }
         return true;
     }
 
