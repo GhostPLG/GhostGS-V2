@@ -20,12 +20,13 @@ namespace CoreV2::SettingsTab
         OnInitializeFn OriginalOnInitialize = nullptr;
         bool bBuilt = false;
 
+        // forward (definidas mais abaixo)
+        void ApplyResolution();
+        void ApplyGraphics();
+
         constexpr const wchar_t* TopDevName = L"CoreV2Collection";
         constexpr const wchar_t* TopDisplay = L"CoreV2";
 
-        // ------------------------------------------------------------------
-        // Tipos
-        // ------------------------------------------------------------------
         struct FTextBuf { uint8_t Bytes[0x20]{}; };
         struct FTArray { void* Data; int32_t Num; int32_t Max; };
         struct FStringRange { FStr* Begin; FStr* End; };
@@ -54,9 +55,12 @@ namespace CoreV2::SettingsTab
 
         void* DataSourceVTables[SettingCount][Settings1241::DataSourceVTableSize]{};
 
-        // ------------------------------------------------------------------
-        // Helpers de valor
-        // ------------------------------------------------------------------
+        UObj* WorldObject()
+        {
+            auto Slot = At<UObj**>(Settings1241::GWorldRva);
+            return Slot ? *Slot : nullptr;
+        }
+
         float Snap(float Value, float Min, float Max, float Step)
         {
             Value = Value < Min ? Min : Value > Max ? Max : Value;
@@ -132,7 +136,7 @@ namespace CoreV2::SettingsTab
             case GTextureBlur: S.TextureBlur = (int)Snap(Value, 0, 15, 1); break;
             case GMeshDetail: S.MeshDetail = (int)Snap(Value, 10, 1000, 10); break;
             case GCharacterDetail: S.CharacterDetail = (int)Snap(Value, 0, 4, 1); break;
-            case GShadows: S.ShadowQuality = (int)Snap(Value, 0, 6, 1); break;
+            case GShadows: S.ShadowQuality = (int)Snap(Value, 0,6, 1); break;
             case GEffects: S.EffectsQuality = (int)Snap(Value, 0, 4, 1); break;
             case GFoliage: S.FoliageDensity = (int)Snap(Value, 0, 100, 5); break;
             case GParticles: S.ParticleRate = (int)Snap(Value, 0, 100, 5); break;
@@ -151,9 +155,7 @@ namespace CoreV2::SettingsTab
                 ApplyGraphics();
         }
 
-        // ------------------------------------------------------------------
-        // Data source (vtable propria, 6 slots: Resolve/Get/Set em 2/3/4)
-        // ------------------------------------------------------------------
+        // --- data source ---
         bool __fastcall DataSourceResolve(void*, void*) { return true; }
 
         template <int Id>
@@ -215,9 +217,6 @@ namespace CoreV2::SettingsTab
             return { Object, Controller };
         }
 
-        // ------------------------------------------------------------------
-        // Classes / objetos / texto
-        // ------------------------------------------------------------------
         bool EnsureClasses()
         {
             if (!CollectionClass) CollectionClass = FindClass(L"FortSettingCollection");
@@ -324,7 +323,6 @@ namespace CoreV2::SettingsTab
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Parent, Setting);
         }
 
-        // Formato do slider (double -> texto). O mod usa os textos prontos (NumberText).
         FTextBuf NumberTexts[MaxFormattedNumber + 1]{};
         bool bNumberTextsReady = false;
 
@@ -388,9 +386,6 @@ namespace CoreV2::SettingsTab
             return Setting;
         }
 
-        // ------------------------------------------------------------------
-        // Aplicacao por console
-        // ------------------------------------------------------------------
         bool FindConsoleFunction()
         {
             if (!ConsoleFunction) ConsoleFunction = FindFunction(L"ExecuteConsoleCommand", L"KismetSystemLibrary");
@@ -401,19 +396,14 @@ namespace CoreV2::SettingsTab
         void RunConsoleCommand(const wchar_t* Command)
         {
             if (!FindConsoleFunction()) return;
-            auto Player = (uint8_t*)nullptr;
             struct { UObj* WorldContextObject; FStr Command; UObj* SpecificPlayer; } Params{};
-            Params.WorldContextObject = At<UObj*>(0x8158708) ? *(UObj**)At<void*>(0x8158708) : nullptr;
+            Params.WorldContextObject = WorldObject();
             Params.Command = MakeString(Command);
-            Params.SpecificPlayer = Player ? *(UObj**)(Player + 0x30) : nullptr;
+            Params.SpecificPlayer = nullptr;
             ProcessEvent(ConsoleLibrary, ConsoleFunction, &Params);
             FreeString(Params.Command);
             Log(L"[Settings] %ls", Command);
         }
-
-        enum EQualityGroup { QViewDistance, QShadow, QPostProcess, QFoliage, QEffects, QTexture, QualityGroupCount };
-        const wchar_t* const QualityGroupCommand[QualityGroupCount] = {
-            L"sg.ViewDistanceQuality", L"sg.ShadowQuality", L"sg.PostProcessQuality", L"sg.FoliageQuality", L"sg.EffectsQuality", L"sg.TextureQuality" };
 
         int LastScreenPercentage = -1;
 
@@ -437,6 +427,7 @@ namespace CoreV2::SettingsTab
         }
 
         struct FGraphicsCommand { wchar_t Text[64]; int Group; };
+        enum EQualityGroup { QViewDistance, QShadow, QPostProcess, QFoliage, QEffects, QTexture, QualityGroupCount };
 
         int GraphicsCommands(FGraphicsCommand (&Out)[24], bool (&Touched)[QualityGroupCount], bool bDefaults)
         {
@@ -488,9 +479,6 @@ namespace CoreV2::SettingsTab
             if (Count) Log(L"[Settings] graphics: %d console settings", Count);
         }
 
-        // ------------------------------------------------------------------
-        // BuildCollection
-        // ------------------------------------------------------------------
         UObj* FindSettingByDevName(UObj* Registry, const wchar_t* DevName)
         {
             auto Dev = MakeString(DevName);
@@ -508,7 +496,6 @@ namespace CoreV2::SettingsTab
             if (!Top) return;
             At<void(*)(UObj*, UObj*)>(Settings1241::InitializeRva)(Top, LocalPlayer);
 
-            // Resolution
             auto Screen = NewCollection(L"CoreV2ResolutionCollection", L"Resolution");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Screen);
             AddBool(Screen, CustomResolution, L"CoreV2CustomResolution", L"Custom Resolution",
@@ -520,7 +507,6 @@ namespace CoreV2::SettingsTab
                 L"Vertical resolution used by Custom Resolution. Lower values may improve performance.", 600, 2160, 10, 1080))
                 Log(L"[Settings] no slider for the resolution height");
 
-            // View Distance & Detail
             auto Detail = NewCollection(L"CoreV2GraphicsDetail", L"View Distance & Detail");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Detail);
             if (!AddScalar(Detail, GRenderDistance, L"CoreV2RenderDistance", L"Render Distance",
@@ -539,7 +525,6 @@ namespace CoreV2::SettingsTab
                 L"Adjusts how much grass and foliage is shown. Lower values may improve performance.", 0, 100, 5, 100, 1))
                 AddNumber(Detail, GFoliage, L"CoreV2Foliage", L"Grass and Foliage", nullptr, 0, 100, 25, 100);
 
-            // Shadows & Lighting
             auto Lighting = NewCollection(L"CoreV2GraphicsLighting", L"Shadows & Lighting");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Lighting);
             static const wchar_t* ShadowLevels[] = { L"Game", L"Off", L"128 px", L"256 px", L"512 px", L"1024 px", L"2048 px" };
@@ -550,7 +535,6 @@ namespace CoreV2::SettingsTab
             AddBool(Lighting, GFog, L"CoreV2Fog", L"Fog", L"Toggles the fog over the island. Turning this off may improve performance.", true);
             AddBool(Lighting, GReflections, L"CoreV2Reflections", L"Reflections", L"Toggles reflections on water and glass. Turning this off may improve performance.", true);
 
-            // Effects & Post Processing
             auto Effects = NewCollection(L"CoreV2GraphicsEffects", L"Effects & Post Processing");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Effects);
             static const wchar_t* EffectLevels[] = { L"Game", L"Low", L"Medium", L"High", L"Epic" };
@@ -564,7 +548,6 @@ namespace CoreV2::SettingsTab
             AddBool(Effects, GDepthOfField, L"CoreV2DepthOfField", L"Depth of Field", L"Toggles blurring of distant backgrounds.", true);
             AddBool(Effects, GLensFlares, L"CoreV2LensFlares", L"Lens Flares", L"Toggles lens flares from bright light sources.", true);
 
-            // Building (sem Simple Edit)
             auto Building = NewCollection(L"CoreV2BuildingCollection", L"Building");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Building);
             AddBool(Building, DisablePreEdits, L"CoreV2DisablePreEdits", L"Disable Pre-Edits",
