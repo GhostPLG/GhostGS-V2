@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "Athena/AI/AthenaNavSystem.h"
 #include "Athena/LivingWorld/FortAthenaLivingWorldManager.h"
 #include "AI/Navigation/NavCollision.h"
@@ -56,7 +56,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogAthenaNavMesh, Log, All);
 CORE_LOG_WITHOUT_EVENT_TAG(LogAthenaNavMesh)
 
-// 8.30's invoker tiles: the bot's surroundings (Core's radii ðŸŸ¡; 21.40 keeps a 5000 uu removal radius on its boxes).
+// 8.30's invoker tiles: the bot's surroundings (Core's radii Ã°Å¸Å¸Â¡; 21.40 keeps a 5000 uu removal radius on its boxes).
 // Once a second (ActiveTilesUpdateInterval) UpdateActiveTiles looks for each tile in range of each bot in lists of the tiles
 // it has (13.00 0x4EB94A0; both radii half a tile's diagonal wider than given), so the hitch grows with the square of the
 // tiles in the removal radius: a 3.7 match had one frame of 70 to 99 ms every second with 50 to 90 bots landed at 6000.
@@ -65,7 +65,7 @@ static constexpr float InvokerRemovalRadius = 5000.0f;
 // ENavDataGatheringModeConfig::Lazy and ERuntimeGenerationType::Dynamic.
 static constexpr uint8_t GatheringLazy = 2;
 static constexpr uint8_t RuntimeDynamic = 2;
-// Tile jobs at once (Core's ðŸŸ¡): each one's geometry is gathered on the game thread when it starts (see
+// Tile jobs at once (Core's Ã°Å¸Å¸Â¡): each one's geometry is gathered on the game thread when it starts (see
 // InitializeForBots), so this bounds that work per frame; the tiles still build on the worker threads.
 static constexpr int32_t MaxTileGenerationJobs = 8;
 // The same for the navigation data Core has the engine spawn for Epic's bots (13.00's shape), where about 130 bots, henchmen
@@ -104,7 +104,7 @@ static UObject** ObjectMember(UObject* Object, const wchar_t* Name)
 }
 
 // The agent a Battle Royale player is: a recast navmesh's agent (not STW's building-grid graph) whose radius is
-// nearest the player capsule's ðŸŸ¡ (Fortnite's player capsule is 36 x 90 half-height).
+// nearest the player capsule's Ã°Å¸Å¸Â¡ (Fortnite's player capsule is 36 x 90 half-height).
 static int32_t PickPlayerAgent(UNavigationSystem* NavSys)
 {
     static UClass* RecastClass = ARecastNavMesh::StaticClass();
@@ -286,7 +286,7 @@ static constexpr uint32_t TileCacheMagic = 'V' << 24 | 'A' << 16 | 'N' << 8 | 'C
 static constexpr uint32_t TileRecordMagic = 'E' << 24 | 'L' << 16 | 'I' << 8 | 'T';
 static constexpr uint32_t MaxTileDataSize = 16 * 1024 * 1024;
 static constexpr uint32_t MaxTileLayers = 64;
-// Core's ðŸŸ¡: how often the active tiles are looked at, how many cached tiles are added per frame at match start and
+// Core's Ã°Å¸Å¸Â¡: how often the active tiles are looked at, how many cached tiles are added per frame at match start and
 // per look while the bots move, how often new tiles are written, and how long a tile that left the active ones is
 // watched for the engine removing it.
 static constexpr double TileCacheScanIntervalMs = 250.0;
@@ -3749,7 +3749,7 @@ bool UAthenaNavSystem::SpawnMissingPlayerBotNavigationData(UWorld* World)
     static UClass* const AthenaNavSystemClass = FindObject<UClass>(nullptr, L"/Script/FortniteGame.AthenaNavSystem");
     static const bool bVariantShape = AthenaNavSystemClass && AthenaNavSystemClass->FindPropertyByName(FName(L"NavDataSetVariants", FNAME_Find));
     UNavigationSystem* const NavSys = World ? World->GetNavigationSystem() : nullptr;
-    if (!bVariantShape || !NavSys || !reinterpret_cast<UObject*>(NavSys)->IsA(AthenaNavSystemClass))
+    if (!NavSys || !reinterpret_cast<UObject*>(NavSys)->IsA(AthenaNavSystemClass))
     {
         return false;
     }

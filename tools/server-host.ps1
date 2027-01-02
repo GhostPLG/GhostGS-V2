@@ -15,7 +15,7 @@
     powershell -ExecutionPolicy Bypass -File tools\server-host.ps1 -Servers 1
 #>
 param(
-    [string]$BuildDir    = "C:\Users\VITOR HUGO\Documents\7.40-CL-5046157\Fortnite\FortniteGame\Binaries\Win64",
+    [string]$BuildDir    = "C:\Users\VITOR HUGO\Documents\12.41\FortniteGame\Binaries\Win64",
     [string]$ExeName     = "FortniteClient-Win64-Shipping.exe",
     [string]$DllDir      = "C:\Users\VITOR HUGO\Documents\GhostGS-V2\x64\Release",
     [string]$Backend     = "http://127.0.0.1:3551",
