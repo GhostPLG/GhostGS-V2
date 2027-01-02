@@ -984,6 +984,11 @@ namespace CoreV2::SettingsTab
             {
                 Registered++;
                 bool bMatch = Key.Index == TabName.Index && Key.Number == TabName.Number;
+                // Em partida o TabList e refeito e a chave antiga some; se o widget da aba
+                // continua sendo o nosso, ele ja esta registrado e nao pode ser adicionado de
+                // novo (duas entradas para o mesmo widget derrubavam o menu ao abrir a aba).
+                if (Content && OurContent && Content == OurContent)
+                    bMatch = true;
                 bOurs |= bMatch;
                 if (bMatch && Content) ExistingContent = Content;
                 if (!ContentClass && Button && Content && IsShimInstance(Content))
