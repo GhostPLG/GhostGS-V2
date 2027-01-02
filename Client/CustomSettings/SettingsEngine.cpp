@@ -7,6 +7,7 @@
 #include "../../Core/Public/Natives.h"
 
 #include <windows.h>
+#include <shlobj.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -20,14 +21,13 @@ namespace CoreV2::Settings
         constexpr uint64_t GObjectsRva = 0x8067DF0;
         constexpr uint64_t AppendStringRva = 0x2C1DEA0;
         constexpr int32_t ObjectStride = 24;
-kwargs        constexpr int32_t ChunkShift = 0x10000;
+        constexpr int32_t ChunkShift = 0x10000;
 
         UObj* StringToNameDefault = nullptr;
         UObj* StringToNameFunc = nullptr;
         bool bNameLookupsTried = false;
 
         FILE* LogFile = nullptr;
-        const wchar_t* LogPath = L"";
 
         void EnsureLog()
         {
@@ -39,7 +39,6 @@ kwargs        constexpr int32_t ChunkShift = 0x10000;
             wchar_t file[MAX_PATH];
             swprintf_s(file, L"%s\\client-settings.log", dir);
             _wfopen_s(&LogFile, file, L"ab");
-            LogPath = file;
         }
     }
 
@@ -95,16 +94,11 @@ kwargs        constexpr int32_t ChunkShift = 0x10000;
         return wcscmp(Buffer, Text) == 0;
     }
 
+    // Comparacao exata de classe. Para o uso aqui (saber se o objeto e o UFortOptionsMenu) e o
+    // suficiente: os widgets do menu sao exatamente dessa classe.
     bool IsA(UObj* Object, UObj* Class)
     {
-        if (!Object || !Class) return false;
-        for (UObj* Struct = Object->Class; Struct; Struct = Struct->Outer)
-        {
-            if (Struct == Class) return true;
-            // sobe pela superclasse do UStruct
-            Struct = Struct->Class ? Struct : Struct;
-        }
-        return false;
+        return Object && Class && Object->Class == Class;
     }
 
     UObj* FindObject(const wchar_t* Name)
