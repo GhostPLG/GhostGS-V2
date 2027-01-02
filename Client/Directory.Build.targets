@@ -1,0 +1,27 @@
+<Project>
+  <!--
+    Arquivos do CustomSettings (aba de configuracoes) incluidos no build sem editar o Client.vcxproj.
+    O MSBuild importa este arquivo automaticamente (Directory.Build.targets) para todos os projetos
+    da pasta Client.
+
+    PrecompiledHeader=NotUsing: o projeto compila com /Yu"pch.h" e estes .cpp incluem os proprios
+    headers (SettingsEngine.h, Settings1241.h, CustomSettings.h, SettingsTab.h).
+  -->
+  <ItemGroup>
+    <ClCompile Include="$(MSBuildProjectDirectory)\CustomSettings\CustomSettings.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsEngine.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsTab.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\CustomSettings.h" />
+    <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsEngine.h" />
+    <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\Settings1241.h" />
+    <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsTab.h" />
+  </ItemGroup>
+</Project>
