@@ -273,6 +273,7 @@ namespace CoreV2::SettingsExtras
         bool bLoggedSlotArray = false;
         bool bLoggedNotAthena = false;
         bool bLoggedControllerClass = false;
+        bool bLoggedNoRefresh = false;
 
         bool Contains(const wchar_t* Text, const wchar_t* Word) { return wcsstr(Text, Word) != nullptr; }
 
@@ -385,6 +386,9 @@ namespace CoreV2::SettingsExtras
             return Type > Unassigned && Type < TypeCount ? Type : Unassigned;
         }
 
+        // O HUD guarda o icone por slot e so redesenha o slot cujo flag mudou. Depois de
+        // trocar os itens, marcamos todos os slots como sujos: senao o slot de origem
+        // continua mostrando o icone do item que foi para o slot configurado.
         void Swap(uint8_t* Bar, uint8_t* Slots, int From, int To)
         {
             auto A = Slots + (size_t)From * SlotSize, B = Slots + (size_t)To * SlotSize;
@@ -398,13 +402,23 @@ namespace CoreV2::SettingsExtras
             auto& Focused = *(int32_t*)(Bar + QuickBarFocusedSlot);
             if (Focused == From) Focused = To;
             else if (Focused == To) Focused = From;
+            for (int i = FirstSlot; i <= LastSlot; i++)
+                Slots[(size_t)i * SlotSize + SlotFlags] |= SlotDirty;
         }
 
         void Refresh(UObj* Controller)
         {
             if (!ForceUpdateFunc)
                 ForceUpdateFunc = FindFunction(L"ClientForceUpdateQuickbar", L"FortPlayerController");
-            if (!ForceUpdateFunc) return;
+            if (!ForceUpdateFunc)
+            {
+                if (!bLoggedNoRefresh)
+                {
+                    bLoggedNoRefresh = true;
+                    Log(L"[Slots] ClientForceUpdateQuickbar nao encontrada; a barra pode ficar desenhada errada");
+                }
+                return;
+            }
             struct { uint8_t QuickBar; uint8_t Pad[15]; } Params{};
             ProcessEvent(Controller, ForceUpdateFunc, &Params);
         }
