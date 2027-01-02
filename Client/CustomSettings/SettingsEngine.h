@@ -7,6 +7,8 @@
 // Os tipos abaixo (FStr, FName, UObj) espelham os do UE 4.25 nesta build.
 
 #include <cstdint>
+// Necessario para quem usa SettingsEngine.h querer ProcessEventIndex (SettingsTab.cpp).
+#include "../../Core/Public/Natives.h"
 
 namespace CoreV2::Settings
 {
