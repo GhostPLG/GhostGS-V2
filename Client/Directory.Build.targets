@@ -23,5 +23,6 @@
     <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsEngine.h" />
     <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\Settings1241.h" />
     <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsTab.h" />
+    <ClInclude Include="$(MSBuildProjectDirectory)\CustomSettings\SettingsExtras.h" />
   </ItemGroup>
 </Project>
