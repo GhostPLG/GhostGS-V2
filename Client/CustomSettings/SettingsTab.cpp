@@ -22,7 +22,6 @@ namespace CoreV2::SettingsTab
 
         OnInitializeFn OriginalOnInitialize = nullptr;
         MenuEventFn OriginalMenuProcessEvent = nullptr;
-        FilterFn OriginalFilter = nullptr;
         bool bBuilt = false;
 
         void ApplyResolution();
@@ -87,7 +86,6 @@ namespace CoreV2::SettingsTab
         volatile long LastAppliedVersion = -1;
 
         // estado da aba
-        void** PatchedShimVTable = nullptr;
         volatile bool bAddingTab = false;
         bool bInMenuHook = false;
         bool bInFilterHook = false;
@@ -101,6 +99,21 @@ namespace CoreV2::SettingsTab
         bool bGaveUp = false;
         UObj* LastLoggedMenu = nullptr;
         bool bLoggedNoWorld = false;
+
+        // O shim e compartilhado por varias abas: em partida o menu pode emprestar uma classe
+        // diferente da usada no lobby. Guardamos a vtable patcheada e o filtro original de
+        // CADA classe, senao a pagina da CoreV2 cai no filtro original da outra aba.
+        constexpr int MaxShimVTables = 16;
+        void** PatchedShimVTables[MaxShimVTables]{};
+        FilterFn OriginalFilters[MaxShimVTables]{};
+        volatile long PatchedShimCount = 0;
+
+        FilterFn OriginalFilterFor(void** VTable)
+        {
+            for (long i = 0; i < PatchedShimCount; i++)
+                if (PatchedShimVTables[i] == VTable) return OriginalFilters[i];
+            return PatchedShimCount ? OriginalFilters[0] : nullptr;
+        }
 
         // Estados de filtro para os quais a colecao ja foi adicionada (evita adicionar de novo
         // quando o jogo refaz o filtro; e impede que uma reentrada vire laco).
@@ -840,9 +853,10 @@ namespace CoreV2::SettingsTab
         // estado de filtro sao ignorados.
         void __fastcall FilterHook(UObj* Tab, void* FilterState)
         {
+            auto TabVTable = Tab ? Tab->VTable : nullptr;
             if (!IsOurWidget(Tab))
             {
-                if (OriginalFilter) OriginalFilter(Tab, FilterState);
+                if (auto Original = OriginalFilterFor(TabVTable)) Original(Tab, FilterState);
                 return;
             }
             if (bInFilterHook) return;
@@ -883,22 +897,27 @@ namespace CoreV2::SettingsTab
 
         bool PatchShim(UObj* TabClass)
         {
-            if (PatchedShimVTable) return true;
             auto Default = ClassDefaultObjectOf(TabClass);
             if (!Default) return false;
             void** VTable = Default->VTable;
+            if (!VTable) return false;
+            for (long i = 0; i < PatchedShimCount; i++)
+                if (PatchedShimVTables[i] == VTable) return true;
+            if (PatchedShimCount >= MaxShimVTables) return false;
             if (VTable[Settings1241::ShimCheckIndex] != At<void*>(Settings1241::ShimCheckRva))
             {
                 Log(L"[Settings] a vtable da aba emprestada nao e a esperada, sem aba CoreV2");
                 return false;
             }
-            OriginalFilter = (FilterFn)VTable[Settings1241::ShimFilterIndex];
+            FilterFn Original = (FilterFn)VTable[Settings1241::ShimFilterIndex];
             DWORD OldProtect;
             VirtualProtect(&VTable[Settings1241::ShimFilterIndex], sizeof(void*), PAGE_READWRITE, &OldProtect);
             VTable[Settings1241::ShimFilterIndex] = (void*)&FilterHook;
             VirtualProtect(&VTable[Settings1241::ShimFilterIndex], sizeof(void*), PAGE_EXECUTE_READ, &OldProtect);
-            PatchedShimVTable = VTable;
-            Log(L"[Settings] shim da aba patchado");
+            PatchedShimVTables[PatchedShimCount] = VTable;
+            OriginalFilters[PatchedShimCount] = Original;
+            InterlockedIncrement(&PatchedShimCount);
+            Log(L"[Settings] shim da aba patchado (%d classes)", (int)PatchedShimCount);
             return true;
         }
 
@@ -951,10 +970,13 @@ namespace CoreV2::SettingsTab
             }
             int32_t Registered = 0;
             bool bOurs = false;
+            UObj* ExistingContent = nullptr;
             ForEachRegisteredTab(TabList, [&](FName Key, UObj* Button, UObj* Content)
             {
                 Registered++;
-                bOurs |= Key.Index == TabName.Index && Key.Number == TabName.Number;
+                bool bMatch = Key.Index == TabName.Index && Key.Number == TabName.Number;
+                bOurs |= bMatch;
+                if (bMatch && Content) ExistingContent = Content;
                 if (!ContentClass && Button && Content && IsShimInstance(Content))
                 {
                     ContentClass = Content->Class;
@@ -963,6 +985,13 @@ namespace CoreV2::SettingsTab
             });
             if (bOurs)
             {
+                // O menu ja trouxe a aba: guarda o widget atual para o filtro saber que e a nossa.
+                if (ExistingContent && ExistingContent != OurContent)
+                {
+                    OurContentIndex = ExistingContent->InternalIndex;
+                    OurContentSerial = SerialAt(ExistingContent->InternalIndex);
+                    OurContent = ExistingContent;
+                }
                 OurMenuIndex = Menu->InternalIndex;
                 OurMenuSerial = SerialAt(Menu->InternalIndex);
                 OurMenu = Menu;
