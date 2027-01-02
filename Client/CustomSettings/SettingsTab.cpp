@@ -72,6 +72,9 @@ namespace CoreV2::SettingsTab
 
         void* DataSourceVTables[SettingCount][Settings1241::DataSourceVTableSize]{};
 
+        // Contadores de diagnostico (para nao inundar o log com os getters)
+        volatile long GetCount[SettingCount]{};
+
         // LocalPlayer recebido do hook do registry (dado confiavel). Serve de world context para o
         // comando de console. NAO lemos GWorld por RVA: o valor que eu tinha era um chute, o
         // ExecuteConsoleCommand recebia um world invalido e o jogo morria com access violation.
@@ -196,7 +199,11 @@ namespace CoreV2::SettingsTab
 
         void RunConsoleCommand(const wchar_t* Command)
         {
-            if (!FindConsoleFunction()) return;
+            if (!FindConsoleFunction())
+            {
+                Log(L"[Settings] console: sem funcao ExecuteConsoleCommand");
+                return;
+            }
             auto Context = LocalPlayerObject();
             if (!Context)
             {
@@ -207,6 +214,7 @@ namespace CoreV2::SettingsTab
                 }
                 return;
             }
+            Log(L"[Settings] console: %ls (contexto %p)", Command, (void*)Context);
             __try
             {
                 struct { UObj* WorldContextObject; FStr Command; UObj* SpecificPlayer; } Params{};
@@ -218,7 +226,9 @@ namespace CoreV2::SettingsTab
             }
             __except (LogCrash(GetExceptionInformation(), "rodando comando de console"))
             {
+                return;
             }
+            Log(L"[Settings] console ok: %ls", Command);
         }
 
         void SetValueFromString(int Id, const wchar_t* Text)
@@ -247,13 +257,20 @@ namespace CoreV2::SettingsTab
             }
             wchar_t After[32];
             ValueString(Id, After);
+            Log(L"[Settings] set id=%d: %ls -> %ls", Id, Before, After);
             if (wcscmp(Before, After) == 0) return;
             InterlockedIncrement(&CoreV2::CustomSettings::SettingsVersion);
             CoreV2::CustomSettings::Save();
             if (Id == CustomResolution || Id == ResolutionHeight || Id == ResolutionWidth || Id == PerformanceMode)
+            {
+                Log(L"[Settings] aplicando resolucao (id=%d)", Id);
                 ApplyResolution();
+            }
             if (IsGraphics(Id))
+            {
+                Log(L"[Settings] aplicando graficos (id=%d)", Id);
                 ApplyGraphics();
+            }
         }
 
         bool __fastcall DataSourceResolve(void*, void*) { return true; }
@@ -261,16 +278,31 @@ namespace CoreV2::SettingsTab
         template <int Id>
         FStr* __fastcall DataSourceGet(void*, FStr* Out, void*)
         {
-            wchar_t Text[32];
-            ValueString(Id, Text);
-            *Out = MakeString(Text);
+            __try
+            {
+                wchar_t Text[32];
+                ValueString(Id, Text);
+                if (InterlockedIncrement(&GetCount[Id]) <= 3)
+                    Log(L"[Settings] get id=%d -> %ls", Id, Text);
+                *Out = MakeString(Text);
+            }
+            __except (LogCrash(GetExceptionInformation(), "DataSourceGet"))
+            {
+                if (Out) *Out = MakeString(L"0");
+            }
             return Out;
         }
 
         template <int Id>
         void __fastcall DataSourceSet(void*, void*, FStr* Value)
         {
-            SetValueFromString(Id, Value ? Value->Data : nullptr);
+            __try
+            {
+                SetValueFromString(Id, Value ? Value->Data : nullptr);
+            }
+            __except (LogCrash(GetExceptionInformation(), "DataSourceSet"))
+            {
+            }
         }
 
         template <int Id>
@@ -697,17 +729,23 @@ namespace CoreV2::SettingsTab
                 if (OriginalFilter) OriginalFilter(Tab, FilterState);
                 return;
             }
+            Log(L"[Settings] FilterHook: aba CoreV2 abrindo (tab=%p state=%p)", (void*)Tab, FilterState);
             __try
             {
                 auto Registry = *(UObj**)((uint8_t*)Tab + Settings1241::ShimRegistry);
                 auto Collection = Registry ? FindSettingByDevName(Registry, TopDevName) : nullptr;
                 if (!Collection && Registry)
                 {
+                    Step(L"FilterHook: buscando a colecao de novo");
                     BuildCollection(Registry, LocalPlayerObject());
                     Collection = FindSettingByDevName(Registry, TopDevName);
                 }
                 if (Collection)
+                {
+                    Log(L"[Settings] FilterHook: adicionando a colecao (%p) ao filtro", (void*)Collection);
                     At<void(*)(void*, UObj*)>(Settings1241::AddToFilterRva)(FilterState, Collection);
+                    Log(L"[Settings] FilterHook: colecao adicionada ao filtro");
+                }
                 else
                     Log(L"[Settings] a aba CoreV2 abriu mas a colecao nao esta no registry (registry %p)", Registry);
             }
