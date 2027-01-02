@@ -3,11 +3,9 @@
 // Valores do mod de settings do cliente (aba nova nas Configuracoes).
 //
 // Porte de kkaaaarll/ogfn-custom-settings (12.41) para o Client do GhostGS-V2, sem FOV, crosshair e
-// Simple Edit. Este arquivo nao depende de engine: so valores e o client.ini.
-//
-// Gravado em %LOCALAPPDATA%\CoreV2\client.ini, uma chave por linha. O caller (a aba) marca
-// SettingsVersion++ quando muda algo e chama Save() com atraso (o mod salva um instante depois do
-// ultimo ajuste, para arrastar um slider nao escrever o arquivo a cada passo).
+// Simple Edit. Escalas iguais as do mod: RenderDistance em % (100 = padrao), MeshDetail em %,
+// FoliageDensity/ParticleRate em % (100 = padrao), ShadowQuality 0..6 (0 = do jogo), EffectsQuality
+// 0..4 (0 = do jogo), CharacterDetail 0..4 (0 = Full), TextureBlur 0..15.
 
 #include <string>
 
@@ -15,49 +13,47 @@ namespace CoreV2::CustomSettings
 {
     struct Settings
     {
-        int SettingsVersion = 0;
-
         // Resolucao esticada (a do monitor nao muda).
-        bool bStretchedResolution = false;
-        int ResolutionX = 1440;
-        int ResolutionY = 1080;
+        bool bCustomResolution = false;
+        int ResolutionWidth = 1440;
+        int ResolutionHeight = 1080;
 
-        // Graficos: distancia e detalhe.
-        bool bViewDistance = false;
-        float ViewDistanceScale = 1.0f;
-        float MeshSimplify = 1.0f;
-        bool bCharacterDetail = false;
-        float TextureBlur = 0.0f;
-        float GrassDensity = 1.0f;
+        // Video.
+        bool bPerformanceMode = false;
 
-        // Sombras e luz.
-        float ShadowResolution = 1.0f;
-        bool bAmbientOcclusion = false;
-        bool bVolumetricFog = false;
-        bool bFog = false;
-        bool bReflections = false;
+        // View Distance & Detail.
+        int RenderDistance = 100;   // %  (10..200)
+        int TextureBlur = 0;        // 0..15
+        int MeshDetail = 100;       // %  (10..1000)
+        int CharacterDetail = 0;    // 0 Full .. 4 Potato
+        int FoliageDensity = 100;   // %  (0..100)
 
-        // Efeitos e pos-processamento.
-        int EffectsQuality = 3;
-        float ParticleAmount = 1.0f;
-        bool bBloom = false;
-        bool bMotionBlur = false;
-        bool bDepthOfField = false;
-        bool bLensFlares = false;
+        // Shadows & Lighting.
+        int ShadowQuality = 0;      // 0 Game, 1 Off, 2..6 = 128<<(n-2) px
+        bool bAmbientOcclusion = true;
+        bool bVolumetricFog = true;
+        bool bFog = true;
+        bool bReflections = true;
 
-        // Construcao (Simple Edit fica de fora).
+        // Effects & Post Processing.
+        int EffectsQuality = 0;     // 0 Game .. 4 Epic
+        int ParticleRate = 100;     // %  (0..100)
+        bool bBloom = true;
+        bool bMotionBlur = true;
+        bool bDepthOfField = true;
+        bool bLensFlares = true;
+
+        // Building (Simple Edit fica de fora).
         bool bDisablePreEdits = false;
         bool bResetOnRelease = false;
 
-        // Video.
-        bool bPerformanceGraphicsQuality = false;
-        int FrameRateLimit = 60;
-
-        // Preferred Item Slots: 5 slots, 0 = nenhum.
-        int PreferredSlots[5] = { 0, 0, 0, 0, 0 };
+        // Preferred Item Slots.
+        bool bPreferredSlots = false;
+        int LoadoutSlot[5] = { 0, 0, 0, 0, 0 };
     };
 
     extern Settings Settings;
+    extern volatile long SettingsVersion;
 
     bool Load();
     bool Save();

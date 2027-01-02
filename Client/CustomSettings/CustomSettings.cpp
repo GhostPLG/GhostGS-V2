@@ -3,12 +3,13 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
-#include <vector>
 #include <utility>
+#include <vector>
 
 namespace CoreV2::CustomSettings
 {
     Settings Settings;
+    volatile long SettingsVersion = 1;
 
     std::wstring FilePath()
     {
@@ -26,77 +27,74 @@ namespace CoreV2::CustomSettings
 
     namespace
     {
-        std::vector<std::pair<std::string, std::string>> ReadPairs(const std::wstring& path)
+        std::vector<std::pair<std::string, std::string>> ReadPairs(const std::wstring& Path)
         {
-            std::vector<std::pair<std::string, std::string>> out;
-            FILE* f = nullptr;
-            if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f)
-                return out;
+            std::vector<std::pair<std::string, std::string>> Out;
+            FILE* File = nullptr;
+            if (_wfopen_s(&File, Path.c_str(), L"rb") != 0 || !File) return Out;
 
-            fseek(f, 0, SEEK_END);
-            long size = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            if (size > 0 && size < 256 * 1024)
+            fseek(File, 0, SEEK_END);
+            long Size = ftell(File);
+            fseek(File, 0, SEEK_SET);
+            if (Size > 0 && Size < 256 * 1024)
             {
-                std::string text((size_t)size, '\0');
-                fread(text.data(), 1, (size_t)size, f);
-                size_t pos = 0;
-                while (pos < text.size())
+                std::string Text((size_t)Size, '\0');
+                fread(Text.data(), 1, (size_t)Size, File);
+                size_t Pos = 0;
+                while (Pos < Text.size())
                 {
-                    size_t end = text.find('\n', pos);
-                    if (end == std::string::npos) end = text.size();
-                    std::string line = text.substr(pos, end - pos);
-                    pos = end + 1;
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    if (line.empty() || line[0] == '#' || line[0] == ';') continue;
-                    size_t eq = line.find('=');
-                    if (eq == std::string::npos) continue;
-                    out.emplace_back(line.substr(0, eq), line.substr(eq + 1));
+                    size_t End = Text.find('\n', Pos);
+                    if (End == std::string::npos) End = Text.size();
+                    std::string Line = Text.substr(Pos, End - Pos);
+                    Pos = End + 1;
+                    if (!Line.empty() && Line.back() == '\r') Line.pop_back();
+                    if (Line.empty() || Line[0] == '#' || Line[0] == ';') continue;
+                    size_t Eq = Line.find('=');
+                    if (Eq == std::string::npos) continue;
+                    Out.emplace_back(Line.substr(0, Eq), Line.substr(Eq + 1));
                 }
             }
-            fclose(f);
-            return out;
+            fclose(File);
+            return Out;
         }
 
-        bool GetBool(const std::string& v) { return v == "1" || v == "true" || v == "True"; }
+        bool GetBool(const std::string& V) { return V == "1" || V == "true" || V == "True"; }
     }
 
     bool Load()
     {
-        auto pairs = ReadPairs(FilePath());
-        if (pairs.empty()) return false;
+        auto Pairs = ReadPairs(FilePath());
+        if (Pairs.empty()) return false;
 
-        for (const auto& [k, v] : pairs)
+        for (const auto& [K, V] : Pairs)
         {
-            if (k == "SettingsVersion") Settings.SettingsVersion = atoi(v.c_str());
-            else if (k == "bStretchedResolution") Settings.bStretchedResolution = GetBool(v);
-            else if (k == "ResolutionX") Settings.ResolutionX = atoi(v.c_str());
-            else if (k == "ResolutionY") Settings.ResolutionY = atoi(v.c_str());
-            else if (k == "bViewDistance") Settings.bViewDistance = GetBool(v);
-            else if (k == "ViewDistanceScale") Settings.ViewDistanceScale = (float)atof(v.c_str());
-            else if (k == "MeshSimplify") Settings.MeshSimplify = (float)atof(v.c_str());
-            else if (k == "bCharacterDetail") Settings.bCharacterDetail = GetBool(v);
-            else if (k == "TextureBlur") Settings.TextureBlur = (float)atof(v.c_str());
-            else if (k == "GrassDensity") Settings.GrassDensity = (float)atof(v.c_str());
-            else if (k == "ShadowResolution") Settings.ShadowResolution = (float)atof(v.c_str());
-            else if (k == "bAmbientOcclusion") Settings.bAmbientOcclusion = GetBool(v);
-            else if (k == "bVolumetricFog") Settings.bVolumetricFog = GetBool(v);
-            else if (k == "bFog") Settings.bFog = GetBool(v);
-            else if (k == "bReflections") Settings.bReflections = GetBool(v);
-            else if (k == "EffectsQuality") Settings.EffectsQuality = atoi(v.c_str());
-            else if (k == "ParticleAmount") Settings.ParticleAmount = (float)atof(v.c_str());
-            else if (k == "bBloom") Settings.bBloom = GetBool(v);
-            else if (k == "bMotionBlur") Settings.bMotionBlur = GetBool(v);
-            else if (k == "bDepthOfField") Settings.bDepthOfField = GetBool(v);
-            else if (k == "bLensFlares") Settings.bLensFlares = GetBool(v);
-            else if (k == "bDisablePreEdits") Settings.bDisablePreEdits = GetBool(v);
-            else if (k == "bResetOnRelease") Settings.bResetOnRelease = GetBool(v);
-            else if (k == "bPerformanceGraphicsQuality") Settings.bPerformanceGraphicsQuality = GetBool(v);
-            else if (k == "FrameRateLimit") Settings.FrameRateLimit = atoi(v.c_str());
-            else if (k.rfind("PreferredSlot", 0) == 0 && k.size() == 14)
+            if (K == "bCustomResolution") Settings.bCustomResolution = GetBool(V);
+            else if (K == "ResolutionWidth") Settings.ResolutionWidth = atoi(V.c_str());
+            else if (K == "ResolutionHeight") Settings.ResolutionHeight = atoi(V.c_str());
+            else if (K == "bPerformanceMode") Settings.bPerformanceMode = GetBool(V);
+            else if (K == "RenderDistance") Settings.RenderDistance = atoi(V.c_str());
+            else if (K == "TextureBlur") Settings.TextureBlur = atoi(V.c_str());
+            else if (K == "MeshDetail") Settings.MeshDetail = atoi(V.c_str());
+            else if (K == "CharacterDetail") Settings.CharacterDetail = atoi(V.c_str());
+            else if (K == "FoliageDensity") Settings.FoliageDensity = atoi(V.c_str());
+            else if (K == "ShadowQuality") Settings.ShadowQuality = atoi(V.c_str());
+            else if (K == "bAmbientOcclusion") Settings.bAmbientOcclusion = GetBool(V);
+            else if (K == "bVolumetricFog") Settings.bVolumetricFog = GetBool(V);
+            else if (K == "bFog") Settings.bFog = GetBool(V);
+            else if (K == "bReflections") Settings.bReflections = GetBool(V);
+            else if (K == "EffectsQuality") Settings.EffectsQuality = atoi(V.c_str());
+            else if (K == "ParticleRate") Settings.ParticleRate = atoi(V.c_str());
+            else if (K == "bBloom") Settings.bBloom = GetBool(V);
+            else if (K == "bMotionBlur") Settings.bMotionBlur = GetBool(V);
+            else if (K == "bDepthOfField") Settings.bDepthOfField = GetBool(V);
+            else if (K == "bLensFlares") Settings.bLensFlares = GetBool(V);
+            else if (K == "bDisablePreEdits") Settings.bDisablePreEdits = GetBool(V);
+            else if (K == "bResetOnRelease") Settings.bResetOnRelease = GetBool(V);
+            else if (K == "bPreferredSlots") Settings.bPreferredSlots = GetBool(V);
+            else if (K.rfind("LoadoutSlot", 0) == 0 && K.size() == 12)
             {
-                int idx = k[13] - '1';
-                if (idx >= 0 && idx < 5) Settings.PreferredSlots[idx] = atoi(v.c_str());
+                int Idx = K[11] - '1';
+                if (Idx >= 0 && Idx < 5) Settings.LoadoutSlot[Idx] = atoi(V.c_str());
             }
         }
         return true;
@@ -104,41 +102,37 @@ namespace CoreV2::CustomSettings
 
     bool Save()
     {
-        std::wstring path = FilePath();
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f)
-            return false;
+        std::wstring Path = FilePath();
+        FILE* File = nullptr;
+        if (_wfopen_s(&File, Path.c_str(), L"wb") != 0 || !File) return false;
 
-        fprintf(f, "# CoreV2 client settings\n");
-        fprintf(f, "SettingsVersion=%d\n", Settings.SettingsVersion);
-        fprintf(f, "bStretchedResolution=%d\n", Settings.bStretchedResolution ? 1 : 0);
-        fprintf(f, "ResolutionX=%d\n", Settings.ResolutionX);
-        fprintf(f, "ResolutionY=%d\n", Settings.ResolutionY);
-        fprintf(f, "bViewDistance=%d\n", Settings.bViewDistance ? 1 : 0);
-        fprintf(f, "ViewDistanceScale=%.3f\n", Settings.ViewDistanceScale);
-        fprintf(f, "MeshSimplify=%.3f\n", Settings.MeshSimplify);
-        fprintf(f, "bCharacterDetail=%d\n", Settings.bCharacterDetail ? 1 : 0);
-        fprintf(f, "TextureBlur=%.3f\n", Settings.TextureBlur);
-        fprintf(f, "GrassDensity=%.3f\n", Settings.GrassDensity);
-        fprintf(f, "ShadowResolution=%.3f\n", Settings.ShadowResolution);
-        fprintf(f, "bAmbientOcclusion=%d\n", Settings.bAmbientOcclusion ? 1 : 0);
-        fprintf(f, "bVolumetricFog=%d\n", Settings.bVolumetricFog ? 1 : 0);
-        fprintf(f, "bFog=%d\n", Settings.bFog ? 1 : 0);
-        fprintf(f, "bReflections=%d\n", Settings.bReflections ? 1 : 0);
-        fprintf(f, "EffectsQuality=%d\n", Settings.EffectsQuality);
-        fprintf(f, "ParticleAmount=%.3f\n", Settings.ParticleAmount);
-        fprintf(f, "bBloom=%d\n", Settings.bBloom ? 1 : 0);
-        fprintf(f, "bMotionBlur=%d\n", Settings.bMotionBlur ? 1 : 0);
-        fprintf(f, "bDepthOfField=%d\n", Settings.bDepthOfField ? 1 : 0);
-        fprintf(f, "bLensFlares=%d\n", Settings.bLensFlares ? 1 : 0);
-        fprintf(f, "bDisablePreEdits=%d\n", Settings.bDisablePreEdits ? 1 : 0);
-        fprintf(f, "bResetOnRelease=%d\n", Settings.bResetOnRelease ? 1 : 0);
-        fprintf(f, "bPerformanceGraphicsQuality=%d\n", Settings.bPerformanceGraphicsQuality ? 1 : 0);
-        fprintf(f, "FrameRateLimit=%d\n", Settings.FrameRateLimit);
-        for (int i = 0; i < 5; ++i)
-            fprintf(f, "PreferredSlot%d=%d\n", i + 1, Settings.PreferredSlots[i]);
+        fprintf(File, "# CoreV2 client settings\n");
+        fprintf(File, "bCustomResolution=%d\n", Settings.bCustomResolution ? 1 : 0);
+        fprintf(File, "ResolutionWidth=%d\n", Settings.ResolutionWidth);
+        fprintf(File, "ResolutionHeight=%d\n", Settings.ResolutionHeight);
+        fprintf(File, "bPerformanceMode=%d\n", Settings.bPerformanceMode ? 1 : 0);
+        fprintf(File, "RenderDistance=%d\n", Settings.RenderDistance);
+        fprintf(File, "TextureBlur=%d\n", Settings.TextureBlur);
+        fprintf(File, "MeshDetail=%d\n", Settings.MeshDetail);
+        fprintf(File, "CharacterDetail=%d\n", Settings.CharacterDetail);
+        fprintf(File, "FoliageDensity=%d\n", Settings.FoliageDensity);
+        fprintf(File, "ShadowQuality=%d\n", Settings.ShadowQuality);
+        fprintf(File, "bAmbientOcclusion=%d\n", Settings.bAmbientOcclusion ? 1 : 0);
+        fprintf(File, "bVolumetricFog=%d\n", Settings.bVolumetricFog ? 1 : 0);
+        fprintf(File, "bFog=%d\n", Settings.bFog ? 1 : 0);
+        fprintf(File, "bReflections=%d\n", Settings.bReflections ? 1 : 0);
+        fprintf(File, "EffectsQuality=%d\n", Settings.EffectsQuality);
+        fprintf(File, "ParticleRate=%d\n", Settings.ParticleRate);
+        fprintf(File, "bBloom=%d\n", Settings.bBloom ? 1 : 0);
+        fprintf(File, "bMotionBlur=%d\n", Settings.bMotionBlur ? 1 : 0);
+        fprintf(File, "bDepthOfField=%d\n", Settings.bDepthOfField ? 1 : 0);
+        fprintf(File, "bLensFlares=%d\n", Settings.bLensFlares ? 1 : 0);
+        fprintf(File, "bDisablePreEdits=%d\n", Settings.bDisablePreEdits ? 1 : 0);
+        fprintf(File, "bResetOnRelease=%d\n", Settings.bResetOnRelease ? 1 : 0);
+        fprintf(File, "bPreferredSlots=%d\n", Settings.bPreferredSlots ? 1 : 0);
+        for (int i = 0; i < 5; ++i) fprintf(File, "LoadoutSlot%d=%d\n", i + 1, Settings.LoadoutSlot[i]);
 
-        fclose(f);
+        fclose(File);
         return true;
     }
 }
