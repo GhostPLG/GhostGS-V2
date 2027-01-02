@@ -1,9 +1,7 @@
 #include "SettingsEngine.h"
 #include "Settings1241.h"
 
-// ProcessEventIndex vem do Natives.h do Core (resolvido por versao pelo Finder).
-// Se o include abaixo falhar no seu projeto, adicione Core/Public aos include dirs do Client
-// ou troque por #include "Natives.h".
+// ProcessEventIndex / FName_Construct vem do Natives.h do Core (resolvidos por versao pelo Finder).
 #include "../../Core/Public/Natives.h"
 
 #include <windows.h>
@@ -23,11 +21,53 @@ namespace CoreV2::Settings
         constexpr int32_t ObjectStride = 24;
         constexpr int32_t ChunkShift = 0x10000;
 
-        UObj* StringToNameDefault = nullptr;
-        UObj* StringToNameFunc = nullptr;
-        bool bNameLookupsTried = false;
-
         FILE* LogFile = nullptr;
+
+        //
+        // Nomes: NAO alocamos nem liberamos memoria da UE.
+        //
+        // O FName::ToString do engine aloca com o alocador dele; chamar free() (CRT) nesse bloco
+        // corrompe o heap (era o que derrubava o jogo na varredura do GObjects). Aqui o nome e
+        // resolvido uma vez por texto (o ponteiro do literal e estavel) para um FName, e a
+        // comparacao e so de Index/Number.
+        //
+        struct FNameCacheEntry
+        {
+            const wchar_t* Text = nullptr;
+            FName Name{};
+            bool bValid = false;
+        };
+        constexpr int NameCacheSize = 256;
+        FNameCacheEntry NameCache[NameCacheSize];
+        int NameCacheCount = 0;
+
+        const FName* CachedName(const wchar_t* Text)
+        {
+            if (!Text) return nullptr;
+            for (int i = 0; i < NameCacheCount; ++i)
+            {
+                if (NameCache[i].Text == Text) return &NameCache[i].Name;
+            }
+            if (NameCacheCount >= NameCacheSize) return nullptr;
+
+            FName Built{};
+            if (Natives::FName_Construct)
+            {
+                Natives::FName_Construct(&Built, Text, 0 /* FNAME_Add */);
+            }
+            else
+            {
+                // Sem FName_Construct nao da para comparar nomes com seguranca; guarda o vazio.
+                Log(L"[Settings] Natives::FName_Construct ausente, nao consigo comparar nomes");
+                return nullptr;
+            }
+
+            auto& Entry = NameCache[NameCacheCount++];
+            Entry.Text = Text;
+            Entry.Name = Built;
+            Entry.bValid = true;
+            return &Entry.Name;
+        }
 
         void EnsureLog()
         {
@@ -81,21 +121,20 @@ namespace CoreV2::Settings
 
     void NameToString(FName Name, wchar_t* Out, size_t Count)
     {
+        // So para log: o FName::ToString do engine aloca com o alocador dele; NAO liberamos
+        // (o custo e uma string curta por linha de log, rara).
         FStr Text{};
         At<void(__fastcall*)(FName*, FStr*)>(AppendStringRva)(&Name, &Text);
         wcsncpy_s(Out, Count, Text.Data ? Text.Data : L"", _TRUNCATE);
-        if (Text.Data) free(Text.Data);
     }
 
     bool NameIs(FName Name, const wchar_t* Text)
     {
-        wchar_t Buffer[256];
-        NameToString(Name, Buffer, _countof(Buffer));
-        return wcscmp(Buffer, Text) == 0;
+        const FName* Target = CachedName(Text);
+        if (!Target) return false;
+        return Name.Index == Target->Index && Name.Number == Target->Number;
     }
 
-    // Comparacao exata de classe. Para o uso aqui (saber se o objeto e o UFortOptionsMenu) e o
-    // suficiente: os widgets do menu sao exatamente dessa classe.
     bool IsA(UObj* Object, UObj* Class)
     {
         return Object && Class && Object->Class == Class;
@@ -103,6 +142,7 @@ namespace CoreV2::Settings
 
     UObj* FindObject(const wchar_t* Name)
     {
+        if (!CachedName(Name)) return nullptr;
         const int32_t Num = ObjectCount();
         for (int32_t i = 0; i < Num; ++i)
         {
@@ -116,6 +156,7 @@ namespace CoreV2::Settings
     {
         UObj* ClassClass = FindObject(L"Class");
         if (!ClassClass) return nullptr;
+        if (!CachedName(Name)) return nullptr;
         const int32_t Num = ObjectCount();
         for (int32_t i = 0; i < Num; ++i)
         {
@@ -129,6 +170,7 @@ namespace CoreV2::Settings
     {
         UObj* FunctionClass = FindObject(L"Function");
         if (!FunctionClass) return nullptr;
+        if (!CachedName(Name)) return nullptr;
         const int32_t Num = ObjectCount();
         for (int32_t i = 0; i < Num; ++i)
         {
@@ -169,6 +211,7 @@ namespace CoreV2::Settings
 
     void FreeString(FStr& String)
     {
+        // So para strings criadas por MakeString (malloc). NUNCA usar em FStr que veio do engine.
         if (String.Data) free(String.Data);
         String.Data = nullptr;
         String.Num = String.Max = 0;
@@ -176,19 +219,8 @@ namespace CoreV2::Settings
 
     FName MakeName(const wchar_t* Text)
     {
-        if (!bNameLookupsTried)
-        {
-            bNameLookupsTried = true;
-            StringToNameDefault = FindObject(L"Default__KismetStringLibrary");
-            StringToNameFunc = FindFunction(L"Conv_StringToName", L"KismetStringLibrary");
-        }
-        if (!StringToNameDefault || !StringToNameFunc) return FName{};
-
-        struct { FStr InString; FName ReturnValue; } Params{};
-        Params.InString = MakeString(Text);
-        ProcessEvent(StringToNameDefault, StringToNameFunc, &Params);
-        FreeString(Params.InString);
-        return Params.ReturnValue;
+        const FName* Cached = CachedName(Text);
+        return Cached ? *Cached : FName{};
     }
 
     void Log(const wchar_t* Format, ...)
