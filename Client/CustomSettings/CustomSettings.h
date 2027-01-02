@@ -11,7 +11,9 @@
 
 namespace CoreV2::CustomSettings
 {
-    struct Settings
+    // O struct se chama Data (e nao Settings) para nao colidir com o nome da variavel abaixo:
+    // em C++ a variavel com o mesmo nome do tipo esconde o tipo.
+    struct Data
     {
         // Resolucao esticada (a do monitor nao muda).
         bool bCustomResolution = false;
@@ -52,7 +54,7 @@ namespace CoreV2::CustomSettings
         int LoadoutSlot[5] = { 0, 0, 0, 0, 0 };
     };
 
-    extern Settings Settings;
+    extern Data Settings;
     extern volatile long SettingsVersion;
 
     bool Load();
