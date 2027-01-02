@@ -4,15 +4,17 @@
 // configuracoes do cliente. Extraidos de kkaaaarll/ogfn-custom-settings (branch 12.41,
 // src/SettingsTab.cpp).
 //
-// ATENCAO: sao especificos deste build. Se o exe mudar, nada disso vale — e o port precisa
-// migrar para o Finder do Core (que resolve por padrao/string, nao por endereco fixo).
+// ATENCAO: sao especificos deste build. Se o exe mudar, nada disso vale.
 
 #include <cstdint>
 
 namespace CoreV2::Settings1241
 {
+    // --- globais ---
+    inline constexpr uint64_t GWorldRva = 0x8158708; // UWorld* (ponteiro na memoria)
+
     // --- registry de settings (UFortGameSettingRegistry) ---
-    inline constexpr int OnInitializeIndex = 616 / 8;      // slot da vtable
+    inline constexpr int OnInitializeIndex = 616 / 8;
     inline constexpr uint64_t OnInitializeRva = 0x4F70B80;
     inline constexpr uint64_t RegisterSettingRva = 0x4FB0560;
     inline constexpr uint64_t FindSettingByDevNameRva = 0x4F93490;
