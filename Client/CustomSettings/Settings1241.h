@@ -5,14 +5,15 @@
 // src/SettingsTab.cpp).
 //
 // ATENCAO: sao especificos deste build. Se o exe mudar, nada disso vale.
+//
+// Nao ha RVA de GWorld aqui de proposito: o ponteiro de UWorld e obtido pelo LocalPlayer que o
+// proprio hook do registry recebe (OnInitialize(Registry, LocalPlayer)), que e dado confiavel.
+// (Um GWorldRva chutado fazia o comando de console usar um world invalido e derrubava o jogo.)
 
 #include <cstdint>
 
 namespace CoreV2::Settings1241
 {
-    // --- globais ---
-    inline constexpr uint64_t GWorldRva = 0x8158708; // UWorld* (ponteiro na memoria)
-
     // Slot da vtable de UObject para ProcessEvent (UE 4.25 / 12.41). O Core resolve
     // Natives::ProcessEventIndex por padrao; quando ele fica -1 (visto neste client) usamos este.
     inline constexpr int32_t ProcessEventIndex = 0x210 / 8;
