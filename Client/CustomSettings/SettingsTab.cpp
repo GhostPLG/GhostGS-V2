@@ -3,6 +3,7 @@
 #include "SettingsEngine.h"
 #include "CustomSettings.h"
 #include "SettingsExtras.h"
+#include "GameThread.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -145,6 +146,35 @@ namespace CoreV2::SettingsTab
         void Step(const wchar_t* Text) { Log(L"[Settings] passo: %ls", Text); }
 
         UObj* LocalPlayerObject() { return GameLocalPlayer; }
+
+        // ------------------------------------------------------------------
+        // Tick por frame no game thread. O UGameEngine::Tick chama GameThread::Tick
+        // (Engine/Source/Runtime/Engine/Private/GameEngine.cpp), que roda o que foi
+        // enfileirado aqui. Assim os extras nao dependem de hook nenhum no controller.
+        // ------------------------------------------------------------------
+        void ScheduleExtrasTick();
+
+        void RunExtrasTick()
+        {
+            UObj* Player = LocalPlayerObject();
+            UObj* Controller = Player ? *(UObj**)((uint8_t*)Player + 0x30) : nullptr;
+            if (Controller)
+            {
+                __try
+                {
+                    SettingsExtras::Tick(Controller, Player);
+                }
+                __except (LogCrash(GetExceptionInformation(), "rodando os extras do jogador"))
+                {
+                }
+            }
+            ScheduleExtrasTick();
+        }
+
+        void ScheduleExtrasTick()
+        {
+            GameThread::Enqueue([] { RunExtrasTick(); });
+        }
 
         bool IsAliveAt(UObj* Object, int32_t Index, int32_t Serial)
         {
@@ -1069,33 +1099,6 @@ namespace CoreV2::SettingsTab
             bInMenuHook = false;
         }
 
-        // Hook do ProcessEvent do FortPlayerControllerAthena: usado so para rodar os extras
-        // (Disable Pre-Edits / Reset on Release / Preferred Item Slots) no game thread.
-        using ControllerEventFn = void(__fastcall*)(UObj*, UObj*, void*);
-        ControllerEventFn OriginalControllerProcessEvent = nullptr;
-        bool bInControllerHook = false;
-        ULONGLONG NextExtrasTick = 0;
-
-        void __fastcall ControllerProcessEventHook(UObj* Object, UObj* Function, void* Params)
-        {
-            if (OriginalControllerProcessEvent) OriginalControllerProcessEvent(Object, Function, Params);
-            if (bInControllerHook) return;
-            bInControllerHook = true;
-            __try
-            {
-                ULONGLONG Now = GetTickCount64();
-                if (Now >= NextExtrasTick)
-                {
-                    NextExtrasTick = Now + 8;
-                    SettingsExtras::Tick(Object, LocalPlayerObject());
-                }
-            }
-            __except (LogCrash(GetExceptionInformation(), "rodando os extras do jogador"))
-            {
-            }
-            bInControllerHook = false;
-        }
-
         void __fastcall OnInitializeHook(UObj* Registry, UObj* LocalPlayer)
         {
             if (OriginalOnInitialize) OriginalOnInitialize(Registry, LocalPlayer);
@@ -1136,7 +1139,7 @@ namespace CoreV2::SettingsTab
     {
         if (OriginalOnInitialize) return true;
 
-        // Carrega o que foi salvo em sessões anteriores (antes nao existia chamada de Load).
+        // Carrega o que foi salvo em sessoes anteriores (antes nao existia chamada de Load).
         if (CoreV2::CustomSettings::Load())
             Log(L"[Settings] configuracoes carregadas do disco");
         else
@@ -1176,24 +1179,12 @@ namespace CoreV2::SettingsTab
             }
         }
 
-        if (auto ControllerClass = FindClass(L"FortPlayerControllerAthena"))
+        static bool bTickScheduled = false;
+        if (!bTickScheduled)
         {
-            auto ControllerDefault = ClassDefaultObjectOf(ControllerClass);
-            if (ControllerDefault && Natives::ProcessEventIndex >= 0 &&
-                PatchSlot(ControllerDefault, Natives::ProcessEventIndex, nullptr,
-                    reinterpret_cast<void*>(&ControllerProcessEventHook),
-                    reinterpret_cast<void**>(&OriginalControllerProcessEvent), "player controller"))
-            {
-                Log(L"[Settings] hook do FortPlayerControllerAthena instalado (slot %d)", Natives::ProcessEventIndex);
-            }
-            else
-            {
-                Log(L"[Settings] nao consegui hookar o FortPlayerControllerAthena (cdo=%p)", ControllerDefault);
-            }
-        }
-        else
-        {
-            Log(L"[Settings] classe FortPlayerControllerAthena nao encontrada");
+            bTickScheduled = true;
+            ScheduleExtrasTick();
+            Log(L"[Settings] tick dos extras agendado no game thread");
         }
         return true;
     }

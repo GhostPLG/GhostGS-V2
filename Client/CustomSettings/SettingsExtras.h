@@ -5,8 +5,8 @@
 //   - Reset on Release     (confirma a edicao quando a tecla e solta)
 //   - Preferred Item Slots (reordena a quickbar pelos tipos escolhidos)
 //
-// O Tick() precisa rodar no game thread. Ele e chamado pelo hook de
-// ProcessEvent do FortPlayerControllerAthena (SettingsTab.cpp), com throttle.
+// O Tick() precisa rodar no game thread. Ele e chamado pelo tick por frame do
+// SettingsTab (GameThread::Enqueue), com o controller vindo do LocalPlayer.
 
 #include "SettingsEngine.h"
 #include "Settings1241.h"
@@ -69,16 +69,18 @@ namespace CoreV2::SettingsExtras
 
         bool __fastcall BlockEditHook(UObj* Controller, UObj* Building)
         {
+            if (!Controller) return false;
             auto& S = CoreV2::CustomSettings::Settings;
-            UObj* Preview = *(UObj**)((uint8_t*)Controller + ControllerBuildPreview);
-            static int CallsLogged = 0;
-            if (CallsLogged < 5)
+            bool bPreEdit = false;
+            __try
             {
-                CallsLogged++;
-                Log(L"[Edit] block-edit hook called: building=%p preview=%p disablePreEdits=%ls",
-                    (void*)Building, (void*)Preview, S.bDisablePreEdits ? L"on" : L"off");
+                UObj* Preview = *(UObj**)((uint8_t*)Controller + ControllerBuildPreview);
+                bPreEdit = S.bDisablePreEdits && Building && Building == Preview;
             }
-            bool bPreEdit = S.bDisablePreEdits && Building && Building == Preview;
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
             if (bPreEdit)
             {
                 static bool bLogged = false;
@@ -270,6 +272,7 @@ namespace CoreV2::SettingsExtras
         bool bLoggedNoQuickBar = false;
         bool bLoggedSlotArray = false;
         bool bLoggedNotAthena = false;
+        bool bLoggedControllerClass = false;
 
         bool Contains(const wchar_t* Text, const wchar_t* Word) { return wcsstr(Text, Word) != nullptr; }
 
@@ -286,6 +289,18 @@ namespace CoreV2::SettingsExtras
             NameToString(Object->Name, Out, Count);
             for (wchar_t* C = Out; *C; C++)
                 *C = (wchar_t)towlower(*C);
+        }
+
+        // O controller do jogador e uma classe Blueprint (Athena_PlayerController_C), entao a
+        // comparacao exata de classe nao serve: aceitamos pelo nome da classe.
+        bool IsAthenaController(UObj* Controller)
+        {
+            if (!Controller) return false;
+            if (!AthenaControllerClass) AthenaControllerClass = FindClass(L"FortPlayerControllerAthena");
+            if (AthenaControllerClass && IsA(Controller, AthenaControllerClass)) return true;
+            wchar_t Name[256] = L"";
+            if (Controller->Class) NameToString(Controller->Class->Name, Name, _countof(Name));
+            return Contains(Name, L"Athena_PlayerController") || Contains(Name, L"PlayerControllerAthena");
         }
 
         EType TypeOf(UObj* Definition)
@@ -415,13 +430,14 @@ namespace CoreV2::SettingsExtras
 
         void UpdateSlots(uint8_t* Controller)
         {
-            if (!AthenaControllerClass) AthenaControllerClass = FindClass(L"FortPlayerControllerAthena");
-            if (!AthenaControllerClass || !IsA((UObj*)Controller, AthenaControllerClass))
+            if (!IsAthenaController((UObj*)Controller))
             {
                 if (!bLoggedNotAthena)
                 {
                     bLoggedNotAthena = true;
-                    Log(L"[Slots] controller %p nao e FortPlayerControllerAthena (classe=%p)", (void*)Controller, AthenaControllerClass);
+                    wchar_t Name[256] = L"";
+                    if (((UObj*)Controller)->Class) NameToString(((UObj*)Controller)->Class->Name, Name, _countof(Name));
+                    Log(L"[Slots] controller %p nao e o controller Athena (classe=%ls)", (void*)Controller, Name);
                 }
                 return;
             }
@@ -486,11 +502,18 @@ namespace CoreV2::SettingsExtras
         }
     }
 
-    // Chamado no game thread (hook de ProcessEvent do FortPlayerControllerAthena).
+    // Chamado no game thread a cada frame (tick do SettingsTab), com o controller do LocalPlayer.
     inline void Tick(UObj* Controller, UObj* LocalPlayer)
     {
         if (!Controller) return;
         auto& S = CoreV2::CustomSettings::Settings;
+        if (!bLoggedControllerClass)
+        {
+            bLoggedControllerClass = true;
+            wchar_t Name[256] = L"";
+            if (Controller->Class) NameToString(Controller->Class->Name, Name, _countof(Name));
+            Log(L"[Settings] extras: controller %p (classe=%ls)", (void*)Controller, Name);
+        }
         if (!S.bDisablePreEdits && !S.bResetOnRelease && !S.bPreferredSlots) return;
         __try
         {
