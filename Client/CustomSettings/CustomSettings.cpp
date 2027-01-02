@@ -8,7 +8,7 @@
 
 namespace CoreV2::CustomSettings
 {
-    Settings Settings;
+    Data Settings;
     volatile long SettingsVersion = 1;
 
     std::wstring FilePath()
