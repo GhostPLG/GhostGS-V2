@@ -178,7 +178,7 @@ namespace CoreV2::SettingsExtras
             if (LoggedSetting != (int)CoreV2::CustomSettings::Settings.bResetOnRelease)
             {
                 LoggedSetting = (int)CoreV2::CustomSettings::Settings.bResetOnRelease;
-                Log(L"[Edit] Reset on Release is %s", LoggedSetting ? "on" : "off");
+                Log(L"[Edit] Reset on Release is %ls", LoggedSetting ? L"on" : L"off");
             }
             bool bEditOpened = false;
             if (Building != EditingBuilding)
@@ -219,7 +219,7 @@ namespace CoreV2::SettingsExtras
                 if (Logged < 3)
                 {
                     Logged++;
-                    Log(L"[Edit] reset key let go: %s", bConfirm ? "confirming the edit" : "edit already over, nothing to confirm");
+                    Log(L"[Edit] reset key let go: %ls", bConfirm ? L"confirming the edit" : L"edit already over, nothing to confirm");
                 }
                 if (bConfirm)
                     At<void(__fastcall*)(UObj*)>(ConfirmEditRva)((UObj*)Controller);
@@ -260,6 +260,7 @@ namespace CoreV2::SettingsExtras
         UObj* ForceUpdateFunc = nullptr;
         FGuid Known[LastSlot + 1]{};
         UObj* KnownController = nullptr;
+        bool bLoggedNoQuickBar = false;
 
         bool Contains(const wchar_t* Text, const wchar_t* Word) { return wcsstr(Text, Word) != nullptr; }
 
@@ -409,7 +410,15 @@ namespace CoreV2::SettingsExtras
             if (!AthenaControllerClass || !IsA((UObj*)Controller, AthenaControllerClass))
                 return;
             auto QuickBars = *(uint8_t**)(Controller + ControllerQuickBars);
-            if (!QuickBars) return;
+            if (!QuickBars)
+            {
+                if (!bLoggedNoQuickBar)
+                {
+                    bLoggedNoQuickBar = true;
+                    Log(L"[Slots] sem quickbar no controller ainda (controller %p)", (void*)Controller);
+                }
+                return;
+            }
             auto Bar = QuickBars + QuickBarsPrimary;
             auto SlotArray = (FArray*)(Bar + QuickBarSlots);
             if (!SlotArray->Data || SlotArray->Num <= LastSlot || SlotArray->Num > 16) return;
@@ -443,7 +452,7 @@ namespace CoreV2::SettingsExtras
                     bMoved = true;
                     wchar_t Name[128] = L"";
                     if (Definition) NameToString(Definition->Name, Name, 128);
-                    Log(L"[Slots] %ls (%hs) went to slot %d, moved to loadout slot %d%s", Name, TypeNames[Type], i, Target,
+                    Log(L"[Slots] %ls (%hs) went to slot %d, moved to loadout slot %d%hs", Name, TypeNames[Type], i, Target,
                         bRaritySwap ? " (higher rarity swap)" : "");
                 }
                 if (bMoved) Refresh((UObj*)Controller);
