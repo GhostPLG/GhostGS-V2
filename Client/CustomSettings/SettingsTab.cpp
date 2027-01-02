@@ -35,7 +35,6 @@ namespace CoreV2::SettingsTab
         // Offsets do menu/abas (12.41), nao incluidos em Settings1241.h
         constexpr uint32_t TabListRegistered = 0x2B8;
         constexpr uint32_t RegisteredElementSize = 0x28;
-        constexpr uint32_t TabLabelSize2 = 0xA0; // = LabelInfoSize
 
         struct FTextBuf { uint8_t Bytes[0x20]{}; };
         struct FTArray { void* Data; int32_t Num; int32_t Max; };
@@ -73,6 +72,11 @@ namespace CoreV2::SettingsTab
 
         void* DataSourceVTables[SettingCount][Settings1241::DataSourceVTableSize]{};
 
+        // LocalPlayer recebido do hook do registry (dado confiavel). Serve de world context para o
+        // comando de console. NAO lemos GWorld por RVA: o valor que eu tinha era um chute, o
+        // ExecuteConsoleCommand recebia um world invalido e o jogo morria com access violation.
+        UObj* volatile GameLocalPlayer = nullptr;
+
         // estado da aba
         void** PatchedShimVTable = nullptr;
         volatile bool bAddingTab = false;
@@ -86,6 +90,7 @@ namespace CoreV2::SettingsTab
         int32_t HandledMenuSerial = 0;
         bool bGaveUp = false;
         UObj* LastLoggedMenu = nullptr;
+        bool bLoggedNoWorld = false;
 
         bool GiveUp() { bGaveUp = true; return true; }
 
@@ -116,21 +121,7 @@ namespace CoreV2::SettingsTab
 
         void Step(const wchar_t* Text) { Log(L"[Settings] passo: %ls", Text); }
 
-        UObj* WorldObject()
-        {
-            auto Slot = At<UObj**>(Settings1241::GWorldRva);
-            return Slot ? *Slot : nullptr;
-        }
-
-        UObj* LocalPlayerObject()
-        {
-            auto World = WorldObject();
-            if (!World) return nullptr;
-            auto GameInstance = *(UObj**)((uint8_t*)World + 0x188);
-            if (!GameInstance) return nullptr;
-            auto& Players = *(FTArray*)((uint8_t*)GameInstance + 0x38);
-            return (Players.Num > 0 && Players.Data) ? *(UObj**)Players.Data : nullptr;
-        }
+        UObj* LocalPlayerObject() { return GameLocalPlayer; }
 
         bool IsAliveAt(UObj* Object, int32_t Index, int32_t Serial)
         {
@@ -194,6 +185,40 @@ namespace CoreV2::SettingsTab
             default: break;
             }
             swprintf_s(Out, L"%f", (double)Value);
+        }
+
+        bool FindConsoleFunction()
+        {
+            if (!ConsoleFunction) ConsoleFunction = FindFunction(L"ExecuteConsoleCommand", L"KismetSystemLibrary");
+            if (!ConsoleLibrary) ConsoleLibrary = FindObject(L"Default__KismetSystemLibrary");
+            return ConsoleFunction && ConsoleLibrary;
+        }
+
+        void RunConsoleCommand(const wchar_t* Command)
+        {
+            if (!FindConsoleFunction()) return;
+            auto Context = LocalPlayerObject();
+            if (!Context)
+            {
+                if (!bLoggedNoWorld)
+                {
+                    bLoggedNoWorld = true;
+                    Log(L"[Settings] sem LocalPlayer para o contexto do comando de console");
+                }
+                return;
+            }
+            __try
+            {
+                struct { UObj* WorldContextObject; FStr Command; UObj* SpecificPlayer; } Params{};
+                Params.WorldContextObject = Context;
+                Params.Command = MakeString(Command);
+                Params.SpecificPlayer = nullptr;
+                ProcessEvent(ConsoleLibrary, ConsoleFunction, &Params);
+                FreeString(Params.Command);
+            }
+            __except (LogCrash(GetExceptionInformation(), "rodando comando de console"))
+            {
+            }
         }
 
         void SetValueFromString(int Id, const wchar_t* Text)
@@ -490,23 +515,6 @@ namespace CoreV2::SettingsTab
             return Setting;
         }
 
-        bool FindConsoleFunction()
-        {
-            if (!ConsoleFunction) ConsoleFunction = FindFunction(L"ExecuteConsoleCommand", L"KismetSystemLibrary");
-            if (!ConsoleLibrary) ConsoleLibrary = FindObject(L"Default__KismetSystemLibrary");
-            return ConsoleFunction && ConsoleLibrary;
-        }
-
-        void RunConsoleCommand(const wchar_t* Command)
-        {
-            if (!FindConsoleFunction()) return;
-            struct { UObj* WorldContextObject; FStr Command; UObj* SpecificPlayer; } Params{};
-            Params.WorldContextObject = WorldObject();
-            Params.Command = MakeString(Command);
-            ProcessEvent(ConsoleLibrary, ConsoleFunction, &Params);
-            FreeString(Params.Command);
-        }
-
         int LastScreenPercentage = -1;
 
         void ApplyResolution()
@@ -590,6 +598,7 @@ namespace CoreV2::SettingsTab
 
         void BuildCollection(UObj* Registry, UObj* LocalPlayer)
         {
+            if (LocalPlayer) GameLocalPlayer = LocalPlayer;
             if (!EnsureClasses()) return;
             if (FindSettingByDevName(Registry, TopDevName)) { bBuilt = true; return; }
             FillVTables();
@@ -886,6 +895,7 @@ namespace CoreV2::SettingsTab
         void __fastcall OnInitializeHook(UObj* Registry, UObj* LocalPlayer)
         {
             if (OriginalOnInitialize) OriginalOnInitialize(Registry, LocalPlayer);
+            if (LocalPlayer) GameLocalPlayer = LocalPlayer;
             __try
             {
                 BuildCollection(Registry, LocalPlayer);
