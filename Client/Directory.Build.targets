@@ -4,9 +4,31 @@
     O MSBuild importa este arquivo automaticamente (Directory.Build.targets) para todos os projetos
     da pasta Client.
 
+    Remove antes de incluir: se o Client.vcxproj tambem declarar algum destes arquivos, o item
+    aparece duas vezes e o Visual Studio recusa carregar o projeto ("itens do projeto duplicados").
+    O Remove cobre o caminho relativo e o absoluto para funcionar nos dois casos.
+
     PrecompiledHeader=NotUsing: o projeto compila com /Yu"pch.h" e estes .cpp incluem os proprios
-    headers (SettingsEngine.h, Settings1241.h, CustomSettings.h, SettingsTab.h).
+    headers (SettingsEngine.h, Settings1241.h, CustomSettings.h, SettingsTab.h, SettingsExtras.h).
   -->
+  <ItemGroup>
+    <ClCompile Remove="CustomSettings\CustomSettings.cpp" />
+    <ClCompile Remove="CustomSettings\SettingsEngine.cpp" />
+    <ClCompile Remove="CustomSettings\SettingsTab.cpp" />
+    <ClCompile Remove="$(MSBuildProjectDirectory)\CustomSettings\CustomSettings.cpp" />
+    <ClCompile Remove="$(MSBuildProjectDirectory)\CustomSettings\SettingsEngine.cpp" />
+    <ClCompile Remove="$(MSBuildProjectDirectory)\CustomSettings\SettingsTab.cpp" />
+    <ClInclude Remove="CustomSettings\CustomSettings.h" />
+    <ClInclude Remove="CustomSettings\SettingsEngine.h" />
+    <ClInclude Remove="CustomSettings\Settings1241.h" />
+    <ClInclude Remove="CustomSettings\SettingsTab.h" />
+    <ClInclude Remove="CustomSettings\SettingsExtras.h" />
+    <ClInclude Remove="$(MSBuildProjectDirectory)\CustomSettings\CustomSettings.h" />
+    <ClInclude Remove="$(MSBuildProjectDirectory)\CustomSettings\SettingsEngine.h" />
+    <ClInclude Remove="$(MSBuildProjectDirectory)\CustomSettings\Settings1241.h" />
+    <ClInclude Remove="$(MSBuildProjectDirectory)\CustomSettings\SettingsTab.h" />
+    <ClInclude Remove="$(MSBuildProjectDirectory)\CustomSettings\SettingsExtras.h" />
+  </ItemGroup>
   <ItemGroup>
     <ClCompile Include="$(MSBuildProjectDirectory)\CustomSettings\CustomSettings.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
