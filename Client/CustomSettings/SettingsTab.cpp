@@ -84,6 +84,7 @@ namespace CoreV2::SettingsTab
         void** PatchedShimVTable = nullptr;
         volatile bool bAddingTab = false;
         bool bInMenuHook = false;
+        bool bInFilterHook = false;
         FName TabName{};
         UObj* volatile OurContent = nullptr;
         volatile int32_t OurContentIndex = 0, OurContentSerial = 0;
@@ -94,6 +95,25 @@ namespace CoreV2::SettingsTab
         bool bGaveUp = false;
         UObj* LastLoggedMenu = nullptr;
         bool bLoggedNoWorld = false;
+
+        // Estados de filtro para os quais a colecao ja foi adicionada (evita adicionar de novo
+        // quando o jogo refaz o filtro; e impede que uma reentrada vire laco).
+        constexpr int MaxFilterStates = 32;
+        void* SeenFilterStates[MaxFilterStates]{};
+        int SeenFilterStateCount = 0;
+
+        bool HasSeenFilterState(void* State)
+        {
+            for (int i = 0; i < SeenFilterStateCount; ++i)
+                if (SeenFilterStates[i] == State) return true;
+            return false;
+        }
+
+        void RememberFilterState(void* State)
+        {
+            if (SeenFilterStateCount >= MaxFilterStates) return;
+            SeenFilterStates[SeenFilterStateCount++] = State;
+        }
 
         bool GiveUp() { bGaveUp = true; return true; }
 
@@ -722,16 +742,29 @@ namespace CoreV2::SettingsTab
             return bAddingTab || (Tab == OurContent && IsAliveAt(Tab, OurContentIndex, OurContentSerial));
         }
 
+        // A pagina da aba CoreV2: chama o filtro original primeiro (para o jogo inicializar o
+        // estado do filtro da pagina) e so depois adiciona a colecao. Reentrada e o mesmo
+        // estado de filtro sao ignorados (era isso que fazia o jogo reaplicar o filtro em loop
+        // e quebrava na varredura da UI ao abrir a aba dentro da partida).
         void __fastcall FilterHook(UObj* Tab, void* FilterState)
         {
+            if (bInFilterHook)
+            {
+                if (OriginalFilter) OriginalFilter(Tab, FilterState);
+                return;
+            }
             if (!IsOurWidget(Tab))
             {
                 if (OriginalFilter) OriginalFilter(Tab, FilterState);
                 return;
             }
+
+            bInFilterHook = true;
             Log(L"[Settings] FilterHook: aba CoreV2 abrindo (tab=%p state=%p)", (void*)Tab, FilterState);
             __try
             {
+                if (OriginalFilter) OriginalFilter(Tab, FilterState);
+
                 auto Registry = *(UObj**)((uint8_t*)Tab + Settings1241::ShimRegistry);
                 auto Collection = Registry ? FindSettingByDevName(Registry, TopDevName) : nullptr;
                 if (!Collection && Registry)
@@ -740,18 +773,26 @@ namespace CoreV2::SettingsTab
                     BuildCollection(Registry, LocalPlayerObject());
                     Collection = FindSettingByDevName(Registry, TopDevName);
                 }
-                if (Collection)
+                if (!Collection)
+                {
+                    Log(L"[Settings] a aba CoreV2 abriu mas a colecao nao esta no registry (registry %p)", Registry);
+                }
+                else if (HasSeenFilterState(FilterState))
+                {
+                    Log(L"[Settings] FilterHook: estado %p ja tinha a colecao, nada a fazer", FilterState);
+                }
+                else
                 {
                     Log(L"[Settings] FilterHook: adicionando a colecao (%p) ao filtro", (void*)Collection);
                     At<void(*)(void*, UObj*)>(Settings1241::AddToFilterRva)(FilterState, Collection);
+                    RememberFilterState(FilterState);
                     Log(L"[Settings] FilterHook: colecao adicionada ao filtro");
                 }
-                else
-                    Log(L"[Settings] a aba CoreV2 abriu mas a colecao nao esta no registry (registry %p)", Registry);
             }
             __except (LogCrash(GetExceptionInformation(), "mostrar a aba CoreV2"))
             {
             }
+            bInFilterHook = false;
         }
 
         bool PatchShim(UObj* TabClass)
@@ -794,6 +835,9 @@ namespace CoreV2::SettingsTab
 
         bool AddTab(UObj* Menu)
         {
+            // Ja registramos a aba nesta instancia de menu? Nao faz de novo a cada evento.
+            if (Menu == OurMenu && IsAliveAt(Menu, OurMenuIndex, OurMenuSerial)) return true;
+
             if (!EnsureMenuClasses()) return false;
             auto TabList = *(UObj**)((uint8_t*)Menu + Settings1241::MenuTabList);
             auto Switcher = *(UObj**)((uint8_t*)Menu + Settings1241::MenuSwitcher);
@@ -831,7 +875,13 @@ namespace CoreV2::SettingsTab
                     ButtonType = Button->Class;
                 }
             });
-            if (bOurs) return true;
+            if (bOurs)
+            {
+                OurMenuIndex = Menu->InternalIndex;
+                OurMenuSerial = SerialAt(Menu->InternalIndex);
+                OurMenu = Menu;
+                return true;
+            }
             if (Menu != LastLoggedMenu)
             {
                 Log(L"[Settings] menu %p: %d abas preregistradas, %d registradas, classe da aba para emprestar: %ls",
