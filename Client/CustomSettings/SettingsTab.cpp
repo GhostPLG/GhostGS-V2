@@ -25,7 +25,9 @@ namespace CoreV2::SettingsTab
         bool bBuilt = false;
 
         void ApplyResolution();
-        void ApplyGraphics();
+        void ApplyGraphics(bool bDefaults = false);
+        void ApplyPerformance();
+        void ApplyAll();
 
         constexpr const wchar_t* TopDevName = L"CoreV2Collection";
         constexpr const wchar_t* TopDisplay = L"CoreV2";
@@ -79,6 +81,9 @@ namespace CoreV2::SettingsTab
         // comando de console. NAO lemos GWorld por RVA: o valor que eu tinha era um chute, o
         // ExecuteConsoleCommand recebia um world invalido e o jogo morria com access violation.
         UObj* volatile GameLocalPlayer = nullptr;
+
+        // Versao das configuracoes ja aplicadas (para nao reenviar os comandos a cada tick).
+        volatile long LastAppliedVersion = -1;
 
         // estado da aba
         void** PatchedShimVTable = nullptr;
@@ -234,7 +239,6 @@ namespace CoreV2::SettingsTab
                 }
                 return;
             }
-            Log(L"[Settings] console: %ls (contexto %p)", Command, (void*)Context);
             __try
             {
                 struct { UObj* WorldContextObject; FStr Command; UObj* SpecificPlayer; } Params{};
@@ -248,7 +252,6 @@ namespace CoreV2::SettingsTab
             {
                 return;
             }
-            Log(L"[Settings] console ok: %ls", Command);
         }
 
         void SetValueFromString(int Id, const wchar_t* Text)
@@ -281,16 +284,7 @@ namespace CoreV2::SettingsTab
             if (wcscmp(Before, After) == 0) return;
             InterlockedIncrement(&CoreV2::CustomSettings::SettingsVersion);
             CoreV2::CustomSettings::Save();
-            if (Id == CustomResolution || Id == ResolutionHeight || Id == ResolutionWidth || Id == PerformanceMode)
-            {
-                Log(L"[Settings] aplicando resolucao (id=%d)", Id);
-                ApplyResolution();
-            }
-            if (IsGraphics(Id))
-            {
-                Log(L"[Settings] aplicando graficos (id=%d)", Id);
-                ApplyGraphics();
-            }
+            ApplyAll();
         }
 
         bool __fastcall DataSourceResolve(void*, void*) { return true; }
@@ -611,33 +605,117 @@ namespace CoreV2::SettingsTab
             else if (bDefaults) Add(-1, L"r.SkeletalMeshLODBias %g", 0);
             if (S.ShadowQuality == 1) Add(QShadow, L"r.ShadowQuality %g", 0);
             else if (S.ShadowQuality >= 2) Add(QShadow, L"r.Shadow.MaxResolution %g", 128 << (S.ShadowQuality - 2));
+            else if (bDefaults) Add(QShadow, L"r.ShadowQuality %g", 3);
             if (S.EffectsQuality >= 1) Add(QEffects, L"sg.EffectsQuality %g", S.EffectsQuality - 1);
+            else if (bDefaults) Add(QEffects, L"sg.EffectsQuality %g", 3);
             if (S.FoliageDensity != 100)
             {
                 Add(QFoliage, L"foliage.DensityScale %g", S.FoliageDensity / 100.0);
                 Add(QFoliage, L"grass.densityscale %g", S.FoliageDensity / 100.0);
+            }
+            else if (bDefaults)
+            {
+                Add(QFoliage, L"foliage.DensityScale %g", 1);
+                Add(QFoliage, L"grass.densityscale %g", 1);
             }
             if (S.ParticleRate != 100) Add(-1, L"r.EmitterSpawnRateScale %g", S.ParticleRate / 100.0);
             else if (bDefaults) Add(-1, L"r.EmitterSpawnRateScale %g", 1);
             if (!S.bFog) Add(-1, L"r.Fog %g", 0);
             else if (bDefaults) Add(-1, L"r.Fog %g", 1);
             if (!S.bVolumetricFog) Add(QShadow, L"r.VolumetricFog %g", 0);
+            else if (bDefaults) Add(QShadow, L"r.VolumetricFog %g", 1);
             if (!S.bAmbientOcclusion) Add(QPostProcess, L"r.AmbientOcclusionLevels %g", 0);
+            else if (bDefaults) Add(QPostProcess, L"r.AmbientOcclusionLevels %g", 3);
             if (!S.bBloom) Add(QPostProcess, L"r.BloomQuality %g", 0);
+            else if (bDefaults) Add(QPostProcess, L"r.BloomQuality %g", 5);
             if (!S.bMotionBlur) Add(QPostProcess, L"r.MotionBlurQuality %g", 0);
+            else if (bDefaults) Add(QPostProcess, L"r.MotionBlurQuality %g", 4);
             if (!S.bDepthOfField) Add(QPostProcess, L"r.DepthOfFieldQuality %g", 0);
+            else if (bDefaults) Add(QPostProcess, L"r.DepthOfFieldQuality %g", 2);
             if (!S.bLensFlares) Add(QPostProcess, L"r.LensFlareQuality %g", 0);
+            else if (bDefaults) Add(QPostProcess, L"r.LensFlareQuality %g", 2);
             if (!S.bReflections) Add(QPostProcess, L"r.SSR.Quality %g", 0);
+            else if (bDefaults) Add(QPostProcess, L"r.SSR.Quality %g", 3);
             return Count;
         }
 
-        void ApplyGraphics()
+        void ApplyGraphics(bool bDefaults)
         {
             if (!FindConsoleFunction()) return;
             FGraphicsCommand Commands[24];
             bool Touched[QualityGroupCount]{};
-            int Count = GraphicsCommands(Commands, Touched, false);
+            int Count = GraphicsCommands(Commands, Touched, bDefaults);
             for (int i = 0; i < Count; i++) RunConsoleCommand(Commands[i].Text);
+            if (Count) Log(L"[Settings] graphics: %d console settings", Count);
+        }
+
+        // Performance Mode: reduz tudo ao minimo via comandos de console. Ao desligar, reaplica
+        // os valores escolhidos nas outras linhas (ApplyGraphics(true) + ApplyResolution).
+        void ApplyPerformance()
+        {
+            auto& S = CoreV2::CustomSettings::Settings;
+            if (!FindConsoleFunction()) return;
+            if (!S.bPerformanceMode)
+            {
+                ApplyGraphics(true);
+                LastScreenPercentage = -1;
+                ApplyResolution();
+                Log(L"[Settings] performance mode off");
+                return;
+            }
+            static const wchar_t* Commands[] = {
+                L"sg.ResolutionQuality 100",
+                L"sg.ViewDistanceQuality 0",
+                L"sg.AntiAliasingQuality 0",
+                L"sg.ShadowQuality 0",
+                L"sg.PostProcessQuality 0",
+                L"sg.TextureQuality 0",
+                L"sg.EffectsQuality 0",
+                L"sg.FoliageQuality 0",
+                L"sg.ShadingQuality 0",
+                L"r.ShadowQuality 0",
+                L"r.Shadow.MaxResolution 64",
+                L"r.Shadow.CSM.MaxCascades 1",
+                L"r.SSR.Quality 0",
+                L"r.AmbientOcclusionLevels 0",
+                L"r.PostProcessAAQuality 0",
+                L"r.DepthOfFieldQuality 0",
+                L"r.BloomQuality 0",
+                L"r.LensFlareQuality 0",
+                L"r.MotionBlurQuality 0",
+                L"r.ViewDistanceScale 0.4",
+                L"foliage.DensityScale 0",
+                L"grass.densityscale 0",
+                L"r.EmitterSpawnRateScale 0.25",
+                L"r.MipMapLODBias 8",
+                L"r.Streaming.PoolSize 500",
+                L"r.Streaming.LimitPoolSizeToVRAM 1",
+                L"r.DetailMode 0",
+                L"r.ScreenPercentage 65",
+            };
+            for (const wchar_t* Command : Commands) RunConsoleCommand(Command);
+            LastScreenPercentage = 65;
+            Log(L"[Settings] performance mode on (%d console settings)", (int)(sizeof(Commands) / sizeof(Commands[0])));
+        }
+
+        // Aplica o conjunto de configuracoes quando ele mudou desde a ultima vez (ao abrir a aba,
+        // ao mudar uma opcao ou ao entrar no jogo).
+        void ApplyAll()
+        {
+            long Version = CoreV2::CustomSettings::SettingsVersion;
+            if (Version == LastAppliedVersion) return;
+            LastAppliedVersion = Version;
+            Log(L"[Settings] aplicando configuracoes (versao %d)", (int)Version);
+            auto& S = CoreV2::CustomSettings::Settings;
+            if (S.bPerformanceMode)
+            {
+                ApplyPerformance();
+            }
+            else
+            {
+                ApplyResolution();
+                ApplyGraphics(false);
+            }
         }
 
         UObj* FindSettingByDevName(UObj* Registry, const wchar_t* DevName)
@@ -667,6 +745,8 @@ namespace CoreV2::SettingsTab
                 L"Horizontal resolution used by Custom Resolution. Values lower than your screen's width stretch the image wider.", 640, 3840, 10, 1440);
             AddScalar(Screen, ResolutionHeight, L"CoreV2ResolutionHeight", L"Height",
                 L"Vertical resolution used by Custom Resolution. Lower values may improve performance.", 600, 2160, 10, 1080);
+            AddBool(Screen, PerformanceMode, L"CoreV2PerformanceMode", L"Performance Mode",
+                L"Forces the lowest graphics settings to maximise frame rate. Turn off to go back to your chosen values.", false);
 
             auto Detail = NewCollection(L"CoreV2GraphicsDetail", L"View Distance & Detail");
             At<void(*)(UObj*, UObj*)>(Settings1241::AddSettingRva)(Top, Detail);
@@ -742,29 +822,21 @@ namespace CoreV2::SettingsTab
             return bAddingTab || (Tab == OurContent && IsAliveAt(Tab, OurContentIndex, OurContentSerial));
         }
 
-        // A pagina da aba CoreV2: chama o filtro original primeiro (para o jogo inicializar o
-        // estado do filtro da pagina) e so depois adiciona a colecao. Reentrada e o mesmo
-        // estado de filtro sao ignorados (era isso que fazia o jogo reaplicar o filtro em loop
-        // e quebrava na varredura da UI ao abrir a aba dentro da partida).
+        // A pagina da aba CoreV2: NAO chama o filtro original (ele preencheria a pagina com a
+        // colecao da aba de Video). Adiciona so a colecao CoreV2 ao filtro. Reentrada e o mesmo
+        // estado de filtro sao ignorados.
         void __fastcall FilterHook(UObj* Tab, void* FilterState)
         {
-            if (bInFilterHook)
-            {
-                if (OriginalFilter) OriginalFilter(Tab, FilterState);
-                return;
-            }
             if (!IsOurWidget(Tab))
             {
                 if (OriginalFilter) OriginalFilter(Tab, FilterState);
                 return;
             }
-
+            if (bInFilterHook) return;
             bInFilterHook = true;
             Log(L"[Settings] FilterHook: aba CoreV2 abrindo (tab=%p state=%p)", (void*)Tab, FilterState);
             __try
             {
-                if (OriginalFilter) OriginalFilter(Tab, FilterState);
-
                 auto Registry = *(UObj**)((uint8_t*)Tab + Settings1241::ShimRegistry);
                 auto Collection = Registry ? FindSettingByDevName(Registry, TopDevName) : nullptr;
                 if (!Collection && Registry)
@@ -788,6 +860,7 @@ namespace CoreV2::SettingsTab
                     RememberFilterState(FilterState);
                     Log(L"[Settings] FilterHook: colecao adicionada ao filtro");
                 }
+                ApplyAll();
             }
             __except (LogCrash(GetExceptionInformation(), "mostrar a aba CoreV2"))
             {
